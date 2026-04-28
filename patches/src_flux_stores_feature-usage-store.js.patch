@@ -1,0 +1,20 @@
+--- work/vanilla-1.19.1-extracted/src/flux/stores/feature-usage-store.js	2026-04-28 13:24:14
++++ app-extracted/src/flux/stores/feature-usage-store.js	2026-04-11 15:38:59
+@@ -94,16 +94,9 @@
+         });
+     }
+     isUsable(feature) {
+-        const { usedInPeriod, quota } = this._dataForFeature(feature);
+-        if (!quota) {
+-            return true;
+-        }
+-        return usedInPeriod < quota;
++        return true;
+     }
+     async markUsedOrUpgrade(feature, lexicon) {
+-        if (!this.isUsable(feature)) {
+-            await this.displayUpgradeModal(feature, lexicon);
+-        }
+         this.markUsed(feature);
+     }
+     markUsed(feature) {

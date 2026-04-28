@@ -1,0 +1,20 @@
+--- work/vanilla-1.19.1-extracted/internal_packages/notifications/lib/items/please-subscribe-notif.js	2026-04-28 13:24:13
++++ app-extracted/internal_packages/notifications/lib/items/please-subscribe-notif.js	2026-04-11 15:39:16
+@@ -23,16 +23,7 @@
+         }
+     }
+     getStateFromStores() {
+-        const { stripePlanEffective, stripePlan } = (mailspring_exports_1.IdentityStore.identity() || {});
+-        const accountCount = mailspring_exports_1.AccountStore.accounts().length;
+-        let msg = null;
+-        if (stripePlan === 'Basic' && accountCount > 4) {
+-            msg = (0, mailspring_exports_1.localized)(`Please consider paying for Mailspring Pro!`);
+-        }
+-        if (stripePlan !== stripePlanEffective) {
+-            msg = (0, mailspring_exports_1.localized)(`We're having trouble billing your Mailspring subscription.`);
+-        }
+-        return { msg };
++        return { msg: null };
+     }
+     render() {
+         if (!this.state.msg) {

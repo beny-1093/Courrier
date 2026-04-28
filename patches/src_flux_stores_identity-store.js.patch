@@ -1,0 +1,11 @@
+--- work/vanilla-1.19.1-extracted/src/flux/stores/identity-store.js	2026-04-28 13:24:14
++++ app-extracted/src/flux/stores/identity-store.js	2026-04-11 15:38:52
+@@ -117,7 +117,7 @@
+         return this._identity.id;
+     }
+     hasProFeatures() {
+-        return this._identity && this._identity.stripePlanEffective !== 'Basic';
++        return true;
+     }
+     _fetchAndPollRemoteIdentity() {
+         if (!AppEnv.isMainWindow())
