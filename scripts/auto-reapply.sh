@@ -68,13 +68,14 @@ fi
 #
 # All policies log the failure. The difference is what they do AFTER logging.
 #
-# ─── POLICY 1: notify only (most conservative) ───
+# ─── POLICY 1: notify only (most conservative) ─── ACTIVE
 # Vanilla Mailspring keeps running. You see the upsell modals until you intervene.
 # Best for: you'd rather know immediately and fix manually.
-#
-# log "POLICY=notify-only — leaving vanilla $CUR_VERSION in place."
-# osascript -e "display alert \"Mailspring patch failed\" message \"Foundry shipped $CUR_VERSION and a patch no longer applies. Run: cd $REPO && ./scripts/upgrade.sh $CUR_VERSION  →  resolve conflicts manually.\" as critical" 2>/dev/null || true
-# exit 2
+# Rescue: `./scripts/rollback.sh` restores the last known-good patched bundle.
+
+log "POLICY=notify-only — leaving vanilla $CUR_VERSION in place."
+osascript -e "display alert \"Mailspring patch failed\" message \"Foundry shipped $CUR_VERSION and a patch no longer applies. To restore patches: cd $REPO && ./scripts/upgrade.sh $CUR_VERSION   (or for immediate rescue: ./scripts/rollback.sh)\" as critical" 2>/dev/null || true
+exit 2
 #
 # ─── POLICY 2: rollback to last-known-good (most invisible) ───
 # Restore the previously patched bundle from backup. You stay on an older version

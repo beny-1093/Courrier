@@ -1,4 +1,5 @@
 .work-*/
+.backups/
 node_modules/
 *.zip
 *.app/

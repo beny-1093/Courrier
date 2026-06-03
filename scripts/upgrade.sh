@@ -45,9 +45,30 @@ echo "==> Installing to /Applications (will quit running Mailspring)"
 pkill -x Mailspring 2>/dev/null || true
 pkill -x mailsync 2>/dev/null || true
 sleep 1
+
+# Backup the currently-installed bundle BEFORE overwriting (rescue target for rollback.sh).
+# Only meaningful if the existing install was patched — if it's vanilla, this preserves
+# vanilla, which is still a valid "I need to send mail NOW" rollback target.
+BACKUP_DIR="$REPO_DIR/.backups"
+if [ -d /Applications/Mailspring.app ]; then
+  mkdir -p "$BACKUP_DIR"
+  OLD_VER=$(cd "$REPO_DIR" && node -e "
+    const a=require('@electron/asar');
+    try { console.log(JSON.parse(a.extractFile('/Applications/Mailspring.app/Contents/Resources/app.asar','package.json')).version); }
+    catch (e) { console.log('unknown'); }
+  " 2>/dev/null || echo "unknown")
+  TS=$(date +%Y%m%d-%H%M%S)
+  BACKUP_FILE="$BACKUP_DIR/Mailspring.app-${OLD_VER}-${TS}.tar.gz"
+  echo "==> Backing up current install → $(basename "$BACKUP_FILE")"
+  tar -czf "$BACKUP_FILE" -C /Applications Mailspring.app
+  # Keep only the most recent 3 backups
+  ls -1t "$BACKUP_DIR"/Mailspring.app-*.tar.gz 2>/dev/null | tail -n +4 | xargs -r rm -f
+fi
+
 rm -rf /Applications/Mailspring.app
 cp -R "$PATCHED" /Applications/Mailspring.app
 xattr -dr com.apple.quarantine /Applications/Mailspring.app 2>/dev/null || true
 
 echo "==> Done. Mailspring $VERSION installed with patches applied."
-echo "    Launch: open /Applications/Mailspring.app"
+echo "    Launch:   open /Applications/Mailspring.app"
+echo "    Rollback: $REPO_DIR/scripts/rollback.sh --list"
