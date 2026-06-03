@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Auto-reapply launchd job. Installed by scripts/enable-auto-reapply.sh
+  Path placeholders __REPO__ and __HOME__ are substituted at install time.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.mailspring-customizations.auto-reapply</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>__REPO__/scripts/auto-reapply.sh</string>
+    </array>
+
+    <key>StartInterval</key>
+    <integer>3600</integer>  <!-- check hourly -->
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/mailspring-auto-reapply.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/mailspring-auto-reapply.log</string>
+</dict>
+</plist>
