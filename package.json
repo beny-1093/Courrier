@@ -1,9 +1,13 @@
 {
-  "name": "mailspring-customizations",
+  "name": "courrier",
   "version": "0.1.0",
-  "description": "Patch-tracking workflow for customized Mailspring (Pro unlocks + auto-reapply daemon)",
+  "description": "Version-pinned, search-first Mailspring distribution (Pro unlocks + search rebuild)",
   "private": true,
+  "scripts": {
+    "test": "node --test"
+  },
   "dependencies": {
-    "@electron/asar": "^4.0.0"
+    "@electron/asar": "^4.0.0",
+    "better-sqlite3": "^11.8.0"
   }
 }
