@@ -24,3 +24,12 @@ test('decodes common and numeric entities', () => {
 test('inserts a space at block boundaries so words do not merge', () => {
   assert.equal(stripHtml('<p>foo</p><p>bar</p>'), 'foo bar');
 });
+
+test('inline tags do not split words (Outlook-style markup)', () => {
+  assert.equal(stripHtml('wo<span>rd</span>hi'), 'wordhi');
+  assert.equal(stripHtml('<span>He</span><span>llo</span> <span>Wor</span><span>ld</span>'), 'Hello World');
+});
+
+test('block tags still separate adjacent text', () => {
+  assert.equal(stripHtml('<td>a</td><td>b</td>'), 'a b');
+});

@@ -227,6 +227,15 @@ test('decodes common and numeric entities', () => {
 test('inserts a space at block boundaries so words do not merge', () => {
   assert.equal(stripHtml('<p>foo</p><p>bar</p>'), 'foo bar');
 });
+
+test('inline tags do not split words (Outlook-style markup)', () => {
+  assert.equal(stripHtml('wo<span>rd</span>hi'), 'wordhi');
+  assert.equal(stripHtml('<span>He</span><span>llo</span> <span>Wor</span><span>ld</span>'), 'Hello World');
+});
+
+test('block tags still separate adjacent text', () => {
+  assert.equal(stripHtml('<td>a</td><td>b</td>'), 'a b');
+});
 ```
 
 - [ ] **Step 2: Run to verify it fails**
@@ -246,12 +255,16 @@ const NAMED = {
   '&quot;': '"', '&#39;': "'", '&apos;': "'", '&eacute;': 'é',
 };
 
+// Block-level tags become a space (word boundary); inline tags are removed
+// with no space so runs split across inline markup (e.g. Outlook <span>s) rejoin.
+const BLOCK_TAGS = /<\/?(br|hr|p|div|li|tr|td|th|thead|tbody|caption|h[1-6]|table|ul|ol|dl|dt|dd|blockquote|pre|section|article|header|footer|nav|aside|main|address|figure)\b[^>]*>/gi;
+
 function stripHtml(input) {
   if (!input) return '';
   let s = String(input);
   s = s.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
-  s = s.replace(/<\/?(br|p|div|li|tr|td|th|h[1-6]|table|ul|ol|blockquote|section|article)\b[^>]*>/gi, ' ');
-  s = s.replace(/<[^>]+>/g, ' ');
+  s = s.replace(BLOCK_TAGS, ' ');
+  s = s.replace(/<[^>]+>/g, '');
   s = s.replace(/&nbsp;|&amp;|&lt;|&gt;|&quot;|&#39;|&apos;|&eacute;/g, (m) => NAMED[m]);
   s = s.replace(/&#(\d+);/g, (_, n) => safeCodePoint(parseInt(n, 10)));
   s = s.replace(/&#x([0-9a-fA-F]+);/g, (_, n) => safeCodePoint(parseInt(n, 16)));
@@ -269,7 +282,7 @@ module.exports = { stripHtml };
 - [ ] **Step 4: Run to verify it passes**
 
 Run: `node --test test/strip-html.test.js`
-Expected: PASS (5 tests).
+Expected: PASS (7 tests).
 
 - [ ] **Step 5: Commit**
 
