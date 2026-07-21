@@ -46,8 +46,14 @@ function makeFixtureDb() {
     .run('m3', 't:A', mkMsg('m3', {
       files: [{ filename: 'facture2024.pdf', contentType: 'application/pdf', messageId: 'm3' }],
     }), 3);
+  // Thread B has its own distinct participants (must NOT overlap Thread A's,
+  // so participant-address searches resolve to a single thread).
   db.prepare('INSERT INTO Message(id, threadId, data, date) VALUES(?,?,?,?)')
-    .run('m4', 't:B', mkMsg('m4', {}), 1);
+    .run('m4', 't:B', JSON.stringify({
+      from: [{ email: 'news@banana.org', name: 'Banana News' }],
+      to: [{ email: 'reader@banana.org', name: 'Reader' }],
+      cc: [], bcc: [],
+    }), 1);
 
   db.prepare('INSERT INTO MessageBody(id, value) VALUES(?,?)')
     .run('m1', '<html><body><p>hello world</p></body></html>');
