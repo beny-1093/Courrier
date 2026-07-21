@@ -563,7 +563,10 @@ test('attachment filename and participant address are findable', () => {
   const db = new Database(dbPath, { readonly: true });
   assert.deepEqual(matchIds(db, 'facture2024'), ['t:A']);
   assert.deepEqual(matchIds(db, 'byconsulting'), ['t:A']);
-  assert.deepEqual(matchIds(db, 'example.fr'), ['t:A']);
+  // A term containing '.' must be phrase-quoted for FTS5 (bare "example.fr" is a
+  // syntax error). Mailspring's own query builder quotes terms; the raw test query
+  // must do the same.
+  assert.deepEqual(matchIds(db, '"example.fr"'), ['t:A']);
   db.close();
 });
 
