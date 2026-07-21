@@ -1,7 +1,7 @@
 # Courrier — Search Rebuild Design
 
 - **Date:** 2026-07-21
-- **Status:** Draft, pending user review
+- **Status:** Approved — decisions locked (see §12)
 - **Author:** Yassine (with Claude Code)
 - **Project:** `Courrier` (this repo)
 
@@ -46,7 +46,7 @@ The mail — and the search we are unhappy with — lives inside Mailspring's lo
 - **Stabilize the base** by pinning the Mailspring version (disable auto-update), so our index and patches are not wiped by background updates.
 
 ### Non-goals / scope boundary
-- **"Rebuild from scratch" is interpreted as** restructuring this `Courrier` repo from a loose patch folder into a coherent, version-pinned, search-first Mailspring distribution branded "Courrier" — **not** writing a new email client from zero. A from-zero rewrite would discard the very features we want to keep. *(Flagged for confirmation at review — §12.)*
+- **"Rebuild from scratch" means** restructuring this `Courrier` repo from a loose patch folder into a coherent, version-pinned, search-first Mailspring distribution branded "Courrier" — **not** writing a new email client from zero. A from-zero rewrite would discard the very features we want to keep. *(Confirmed by user, 2026-07-21.)*
 - No changes to how Mailspring sends/receives mail, renders threads, or manages accounts.
 - No cloud services, no external search engine; the index stays inside SQLite at current mailbox scale (~1k messages).
 
@@ -96,12 +96,14 @@ Each component has a single purpose, a defined interface, and explicit dependenc
 
 ### 4.5 Version pinning (disable Mailspring auto-update)
 - **Purpose:** stop Mailspring from silently updating itself and wiping the index/patches.
-- **Behavior:** disable Mailspring's Squirrel/Electron auto-updater (patch and/or config). Upgrades become **explicit** via `./scripts/upgrade.sh <version>`. The existing **auto-reapply daemon is retired** (its reason for existing — reacting to auto-updates — is gone); `disable-auto-reapply.sh` already exists to turn it off.
+- **Behavior:** disable Mailspring's Squirrel/Electron auto-updater (patch and/or config). Upgrades become **explicit** via `./scripts/upgrade.sh <version>`. The existing **auto-reapply daemon is retired** (confirmed — its reason for existing, reacting to auto-updates, is gone; user also reports it may never have worked, so implementation verifies the `launchd` job is actually unloaded and removed rather than assuming); `disable-auto-reapply.sh` already exists to turn it off.
 - **Interface:** a patch/config toggle + updated docs; `upgrade.sh` remains the sole upgrade path.
 
-### 4.6 Branding → "Courrier" (light)
-- **Purpose:** identity matches the project name.
-- **Behavior:** repo-level rename in `README.md`/`package.json`; optional cosmetic patch so the installed app shows "Courrier" (menu/about/bundle name). Cosmetic and reversible; kept minimal to avoid scope creep.
+### 4.6 Branding → "Courrier"
+- **Purpose:** identity matches the project name, in the repo **and** in the installed app.
+- **Behavior:**
+  - Repo-level: rename in `README.md` / `package.json`.
+  - App-level (confirmed): cosmetic patch(es) so the installed app shows "Courrier" — window title / menu bar app name, About box, and the app bundle's display name (`Info.plist` `CFBundleName` / `CFBundleDisplayName`, plus the product-name string(s) Mailspring renders in-app). Reversible; applied through the patch workflow. Exact files pinned during implementation.
 
 ### 4.7 `backfill-bodies` — IMAP body backfill (Phase 2, opt-in)
 - **Purpose:** give the 476 bodyless emails real content so they become body-searchable.
@@ -175,9 +177,11 @@ good DB."
 | Disabling auto-update leaves us on an old Mailspring | Upgrades remain available and explicit via `upgrade.sh <version>` |
 | IMAP backfill credential/network handling | Isolated to Phase 2, opt-in, user-approved before running |
 
-## 12. To confirm at review
+## 12. Confirmed decisions (user, 2026-07-21)
 
-1. **"Rebuild from scratch" interpretation** (§2 non-goals): restructure this repo into a version-pinned,
-   search-first Mailspring distribution — *not* a from-zero client rewrite. Correct?
-2. **Branding depth** (§4.6): repo-level rename only, or also cosmetically rename the installed app to "Courrier"?
-3. **Retiring the auto-reapply daemon** (§4.5) now that auto-update is disabled — agreed?
+1. **"Rebuild from scratch"** = restructure this repo into a version-pinned, search-first Mailspring distribution
+   called Courrier — *not* a from-zero client rewrite. **Confirmed.**
+2. **Branding depth** = repo/docs rename **and** rename the installed app (menu bar, About box, bundle name) to
+   "Courrier". **Confirmed** (§4.6 updated).
+3. **Retire the auto-reapply daemon** now that auto-update is disabled. **Confirmed**; also verify it is actually
+   unloaded (user suspects it wasn't running).
