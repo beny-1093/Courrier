@@ -66,7 +66,7 @@ Each component has a single purpose, a defined interface, and explicit dependenc
 ### 4.1 `reindex` — core reindexer
 - **Purpose:** rebuild `ThreadSearch` from full local data.
 - **Behavior:**
-  - Recreate `ThreadSearch` with `tokenize='porter unicode61 remove_diacritics 2'` — keeps English stemming, adds full accent-folding for French (café = cafe). **Same columns**, same order.
+  - Recreate `ThreadSearch` with `tokenize='porter unicode61 remove_diacritics 2'`. **Same columns, same order.** *(Recon note: the current `porter unicode61` already stems English AND folds common French accents — café=cafe, règlement=reglement — so this is a zero-risk tidy-up, not the headline fix. The headline fix is the richer content below.)*
   - For each thread, insert one FTS row with `rowid = Thread.rowid` and `content_id = Thread.id`, containing:
     - `subject`: thread subject.
     - `body`: **every** message's HTML-stripped body concatenated (fixes truncation + thread-collapse), plus **attachment filenames** for the thread appended.
@@ -82,11 +82,9 @@ Each component has a single purpose, a defined interface, and explicit dependenc
 - **Interface:** `./scripts/safe-db.sh reindex` and `./scripts/safe-db.sh rollback`.
 - **Depends on:** `reindex`, existing backup/rollback conventions.
 
-### 4.3 `search-query` JS patch (the one `app.asar` touch)
-- **Purpose:** word-variant recall for EN + FR (e.g., `facture` → `factures`, `invoice` → `invoicing`).
-- **Behavior:** patch Mailspring's search-query builder so free-text terms get a trailing prefix wildcard when appropriate, without breaking column filters (`from:`, `subject:`) or quoted phrases.
-- **Interface:** a new `patches/*.patch`, applied by the existing `upgrade.sh` loop; reversible.
-- **Depends on:** the repo's existing "add a patch" workflow (extract vanilla asar, edit, `diff -u`). Exact file/lines pinned during implementation.
+### 4.3 ~~`search-query` JS patch~~ — DROPPED after recon
+- **Status:** **Not needed / would break search.** Recon of Mailspring 1.19.1 found the search-query builder (`src/services/search/search-query-backend-local.js`, `MatchQueryExpressionVisitor.visitGeneric`) **already appends a trailing prefix wildcard `*` to every free-text term and column filter**, and the `porter` stemmer already collapses `invoice`/`invoices`/`invoicing`. Verified empirically: `MATCH '"webin"*'` → 18 hits vs bare `webin` → 0. Adding a second `*` (`"term"**`) is a **fatal FTS5 syntax error**.
+- **Decision:** make **no** change to `app.asar` for search-query behavior. The only genuinely-missing query feature would be an exact-match (non-wildcard) escape hatch — **out of scope (YAGNI)**. This means Phase 1 touches `app.asar` **only** for version-pinning (§4.5) and branding (§4.6), not for search.
 
 ### 4.4 Nightly reindex daemon
 - **Purpose:** keep search good as new mail arrives and re-assert the tokenizer after a (now manual) upgrade.
@@ -103,7 +101,8 @@ Each component has a single purpose, a defined interface, and explicit dependenc
 - **Purpose:** identity matches the project name, in the repo **and** in the installed app.
 - **Behavior:**
   - Repo-level: rename in `README.md` / `package.json`.
-  - App-level (confirmed): cosmetic patch(es) so the installed app shows "Courrier" — window title / menu bar app name, About box, and the app bundle's display name (`Info.plist` `CFBundleName` / `CFBundleDisplayName`, plus the product-name string(s) Mailspring renders in-app). Reversible; applied through the patch workflow. Exact files pinned during implementation.
+  - App-level (confirmed): make the installed app show "Courrier" via **cosmetic strings only** — the app bundle's `Info.plist` `CFBundleName` / `CFBundleDisplayName` (this alone flips the macOS menu-bar app name, Finder name, and native About box, since About calls `orderFrontStandardAboutPanel:`), plus visible chrome strings (window-title default `src/browser/mailspring-window.js:52`, menu labels in `menus/darwin.js`, `static/index.html` `<title>`, and the primary `Mailspring`→`Courrier` strings in `lang/en.json` + `lang/fr.json`).
+  - ⚠️ **Credential-safety constraint (recon):** do **NOT** change `package.json` `productName`, `app.setName(...)`, the config/data directory name (`~/Library/Application Support/Mailspring`), `CFBundleIdentifier`, `CFBundleExecutable`, or the `mailspring://` URL scheme. Mailspring encrypts saved IMAP/SMTP passwords with Electron `safeStorage`, whose keychain entry is named from `app.getName()` (← `productName`); renaming it would **orphan the user's stored credentials and force re-login**, and renaming the data dir would hide all existing mail. Rebrand is display-only; identifiers stay `Mailspring`. Implementation logs `app.getName()` before/after to confirm it is unchanged.
 
 ### 4.7 `backfill-bodies` — IMAP body backfill (Phase 2, opt-in)
 - **Purpose:** give the 476 bodyless emails real content so they become body-searchable.
@@ -129,12 +128,13 @@ Mailspring (mailsync) ──writes──> edgehill.db (Message, MessageBody[HTML
 
 ## 6. Key technical decisions
 
-- **Tokenizer:** `porter unicode61 remove_diacritics 2`. Minimal change from current; preserves English stemming/recall, adds French accent-folding. (Stock SQLite has no French stemmer; word-variant recall for French is recovered via the §4.3 prefix patch, which applies to both languages.)
+- **Tokenizer:** `porter unicode61 remove_diacritics 2` — a zero-risk tidy-up only. The current `porter unicode61` already stems English and folds common French accents (verified), and the query builder already prefix-wildcards terms (§4.3). So search recall is **not** gained from the tokenizer or query syntax; it is gained from **content coverage** (below). Prefix-wildcard word-variant recall already works for both languages via Mailspring's own compiler.
 - **Preserve `rowid` and `content_id`** exactly (= `Thread.rowid` / `Thread.id`) so Mailspring's result-linking JOIN still resolves.
 - **Same column set** so `mailsync`'s native writes for new threads keep working.
 - **HTML-strip** `MessageBody.value` before indexing; concatenate all messages per thread.
 - **Participants** parsed from `Message.data` JSON (name + address); **attachments** from `File.filename`.
-- **`isSearchIndexed` interaction:** existing threads (flag=1) are skipped by `mailsync`, so our rebuilt rows persist; new threads (flag=0) get `mailsync`'s basic index and are upgraded on the next nightly reindex.
+- **`isSearchIndexed` interaction:** existing threads (flag=1) are skipped by `mailsync`, so our rebuilt rows persist; new threads (flag=0) get `mailsync`'s basic index and are upgraded on the next nightly reindex. *(Recon caveat: when a new message lands in an **existing** thread, `mailsync` issues `UPDATE ThreadSearch … WHERE rowid=?`, overwriting that one thread's rich row with its basic content until the next nightly reindex re-enriches it. Acceptable and self-healing.)*
+- **Rebuild is confirmed safe (recon):** no JavaScript writes `ThreadSearch` — the JS layer opens the DB **read-only** and `mailsync` (native C++) is the sole writer; its `CREATE VIRTUAL TABLE IF NOT EXISTS` never drops our table. So an offline in-place rebuild cannot be clobbered by a JS indexer (there is none) and survives a manual `upgrade.sh`.
 
 ## 7. Error handling
 
@@ -154,17 +154,18 @@ good DB."
 
 - Run `reindex` against a **copy** of `edgehill.db` (never the live file in tests).
 - Assertions: `integrity_check` passes; FTS row count == thread count; `rowid`/`content_id` preserved.
-- **Golden queries** — each fails today, must pass after rebuild:
-  1. A French accented word (e.g., `règlement`) matches a French email.
-  2. A sender's full email address matches their thread.
-  3. An attachment filename (e.g., `facture.pdf`) matches the email that carried it.
-  4. A keyword buried deep in a long multi-message thread matches that thread.
-  5. A word-variant (`facture` finding `factures`) matches, validating the §4.3 patch.
+- **Golden queries** — each is a *coverage* gap today, must pass after rebuild (pick real examples from the mailbox during implementation):
+  1. A keyword that appears **only in a reply deep inside a long multi-message thread** (e.g. message 15 of a 30-message thread) matches that thread. *(Primary win: full per-message body coverage.)*
+  2. A **sender's/recipient's full email address** matches their thread (participants indexed with addresses, not just display names).
+  3. An **attachment filename** (e.g. `image001.png`, a real `.pdf`) matches the email that carried it.
+  4. A body keyword from a thread whose indexed `body` was previously empty/partial now matches.
+  - *(Not tested as "fixes" because already working today: accent-folding and singular/plural prefix matching — assert they still work as a regression guard.)*
+  - Phase 2 adds: a keyword from one of the **476 previously body-less emails** matches after backfill.
 
 ## 10. Phasing
 
-- **Phase 0 — Stabilize:** disable auto-update, retire auto-reapply daemon, light "Courrier" rebrand.
-- **Phase 1 — Search rebuild (core value):** `reindex`, `safe-db.sh`, `search-query` patch, nightly daemon, golden-query tests.
+- **Phase 0 — Stabilize:** disable auto-update (patch `src/browser/autoupdate-manager.js`), retire auto-reapply daemon, display-only "Courrier" rebrand.
+- **Phase 1 — Search rebuild (core value):** `reindex` (full bodies + participant addresses + attachment filenames), `safe-db.sh`, nightly daemon, golden-query tests. **No search-query patch** (already implemented upstream — §4.3).
 - **Phase 2 — Body backfill (opt-in):** `backfill-bodies` over IMAP; run on explicit approval.
 
 ## 11. Risks and mitigations
@@ -173,7 +174,8 @@ good DB."
 |---|---|
 | Corruption from writing a live DB | Quit processes, checkpoint, back up, verify, rollback |
 | Manual `upgrade.sh` migrates schema and recreates `ThreadSearch` with porter | Nightly reindex re-asserts tokenizer + content after any upgrade |
-| JS search-query patch drifts on upgrade | Same patch workflow + reapply step already exist; patch is small and reversible |
+| `mailsync` overwrites a thread's rich row on new activity in that thread | Self-healing: next nightly reindex re-enriches it; only that one thread degrades, briefly |
+| Rebrand orphans saved IMAP/SMTP credentials | Display-only rename (`Info.plist`/chrome strings); never touch `productName`/`app.setName`/data-dir/bundle-id/URL-scheme (§4.6); verify `app.getName()` unchanged |
 | Disabling auto-update leaves us on an old Mailspring | Upgrades remain available and explicit via `upgrade.sh <version>` |
 | IMAP backfill credential/network handling | Isolated to Phase 2, opt-in, user-approved before running |
 
@@ -185,3 +187,13 @@ good DB."
    "Courrier". **Confirmed** (§4.6 updated).
 3. **Retire the auto-reapply daemon** now that auto-update is disabled. **Confirmed**; also verify it is actually
    unloaded (user suspects it wasn't running).
+
+## 13. Recon findings & plan revisions (source dive, 2026-07-21)
+
+A parallel source dive over the extracted Mailspring 1.19.1 `app.asar` + a read-only DB copy grounded the plan and changed two approved items. Evidence is in the source at the cited paths.
+
+1. **The search-query prefix-wildcard patch is dropped** (§4.3). `MatchQueryExpressionVisitor.visitGeneric` in `src/services/search/search-query-backend-local.js` already wraps every free-text term as `("term"*)`, and `porter` already stems English; French accents already fold. The wildcard we planned already exists, and doubling it is a fatal FTS5 error. **Net: the search problem is content coverage, not query syntax or tokenizer.**
+2. **The rebuild is confirmed safe.** The JS layer opens `edgehill.db` **read-only** (`database-store.js`, `database-agent.js`); native `mailsync` is the exclusive `ThreadSearch` writer and creates it with `IF NOT EXISTS`. No JS indexer can clobber an offline rebuild. `Message.data` holds participants (`from`/`to`/`cc`/`bcc` = `[{email,name}]`, email always present) and `files[]` (`{filename,contentType,messageId}`); bodies are in `MessageBody` (HTML; 476 rows missing). `Message.threadId` links messages to threads.
+3. **Auto-update disable is a single-file patch** to `src/browser/autoupdate-manager.js`: short-circuit `setupAutoUpdater()` to the `Unsupported` state (no feed URL, no startup check, no 30-min timer; hides the "Check for Updates" menu items). No config toggle exists. Manual upgrades stay available via `upgrade.sh`.
+4. **Rebrand is display-only** (§4.6) to avoid orphaning `safeStorage`-encrypted IMAP/SMTP credentials (keyed on `app.getName()` ← `productName`) and hiding the data directory. Change `Info.plist` `CFBundleName`/`CFBundleDisplayName` + visible chrome strings; keep all identifiers `Mailspring`.
+5. **Tooling:** system `sqlite3` 3.51 has FTS5 + `remove_diacritics 2`; usable for the offline rebuild.
