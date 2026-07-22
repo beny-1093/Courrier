@@ -97,3 +97,12 @@ test('evict.js falls back to the courrier-storage config.json cap when COURRIER_
   assert.equal(stats.capBytes, 1 * 1024 * 1024); // proves the config.json value was actually picked up
   assert.equal(stats.victims, 0); // and correctly applied: nothing exceeds a 1MB cap here
 });
+
+test('evict.sh rejects unknown arguments instead of silently dry-running', () => {
+  const { dbPath, filesDir } = makeFixtureDb();
+  const backupDir = freshBackupDir();
+  const r = spawnSync('bash', [script, '--aply'], // typo of --apply
+    { encoding: 'utf8', env: runEnv({ COURRIER_DB: dbPath, COURRIER_FILES_DIR: filesDir, COURRIER_BACKUP_DIR: backupDir }) });
+  assert.equal(r.status, 2);
+  assert.match(r.stdout + r.stderr, /usage/i);
+});

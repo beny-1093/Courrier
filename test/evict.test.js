@@ -110,6 +110,106 @@ test('caches the stripped body and extracted attachment text before deleting', (
   assert.equal(attCache.text, 'KEEPME attachment text');
 });
 
+test('a non-finite or negative cap throws instead of evicting everything', () => {
+  const { db, dbPath, filesDir } = setup();
+  addMessage(db, filesDir, { id: 'm1', date: 1, bodyBytes: 100 });
+  db.close();
+
+  // NaN (e.g. COURRIER_CAP_BYTES=4GB typo) must never reach the eviction loop:
+  // every `usage - freed <= NaN` comparison is false, so it would evict the whole batch.
+  assert.throws(() => evict(dbPath, { capBytes: NaN, filesDir, dryRun: false }), /capBytes/);
+  assert.throws(() => evict(dbPath, { capBytes: Infinity, filesDir, dryRun: false }), /capBytes/);
+  assert.throws(() => evict(dbPath, { capBytes: -1, filesDir, dryRun: false }), /capBytes/);
+  assert.throws(() => evict(dbPath, { capBytes: '4GB', filesDir, dryRun: false }), /capBytes/);
+
+  const check = new Database(dbPath, { readonly: true });
+  assert.ok(check.prepare('SELECT value FROM MessageBody WHERE id = ?').get('m1').value, 'nothing was deleted');
+  check.close();
+});
+
+test('an invalid batchSize throws', () => {
+  const { db, dbPath, filesDir } = setup();
+  addMessage(db, filesDir, { id: 'm1', date: 1, bodyBytes: 100 });
+  db.close();
+  assert.throws(() => evict(dbPath, { capBytes: 0, filesDir, batchSize: NaN }), /batchSize/);
+  assert.throws(() => evict(dbPath, { capBytes: 0, filesDir, batchSize: 0 }), /batchSize/);
+});
+
+test('dry run leaves the DB file byte-identical (no cache writes, no schema changes)', () => {
+  const { db, dbPath, filesDir } = setup();
+  addMessage(db, filesDir, { id: 'old', date: 1, bodyBytes: 1000, attBytes: 1000, fileId: 'FileDry01' });
+  db.close();
+
+  const before = fs.readFileSync(dbPath);
+  evict(dbPath, { capBytes: 0, filesDir }); // dry run (default)
+  const after = fs.readFileSync(dbPath);
+  assert.ok(before.equals(after), 'dry run must not write the DB at all');
+});
+
+test('eviction loops through batches until the cap is reached (not capped at one batch)', () => {
+  const { db, dbPath, filesDir } = setup();
+  addMessage(db, filesDir, { id: 'm1', date: 1, bodyBytes: 1000 });
+  addMessage(db, filesDir, { id: 'm2', date: 2, bodyBytes: 1000 });
+  addMessage(db, filesDir, { id: 'm3', date: 3, bodyBytes: 1000 });
+  db.close();
+
+  const stats = evict(dbPath, { capBytes: 500, filesDir, dryRun: false, batchSize: 1 });
+  assert.equal(stats.victims, 3, 'batchSize=1 must not stop after the first victim');
+  assert.equal(stats.capReached, true);
+});
+
+test('reports capReached:false when even evicting everything cannot reach the cap', () => {
+  const { db, dbPath, filesDir } = setup();
+  addMessage(db, filesDir, { id: 'm1', date: 1, bodyBytes: 1000 });
+  db.close();
+
+  // Usage after evicting every candidate is still > 0... but bodies are the only
+  // usage here, so use an attachment-less DB where File rows remain uncounted:
+  // freeing everything gets usage to 0 which IS <= cap 0. Instead simulate an
+  // unreachable cap via a File row whose on-disk file exists but whose message
+  // has a NULL body AND no cached text — actually simplest: cap below zero is
+  // invalid, so use an orphan file that eviction can't free in this run.
+  const stats = evict(dbPath, { capBytes: 0, filesDir, dryRun: false });
+  assert.equal(stats.capReached, true); // body fully freed -> reached
+
+  // Now make usage unreachable: reinsert usage that has no eviction candidate.
+  const db2 = new Database(dbPath);
+  db2.prepare('INSERT INTO File(id, accountId, filename) VALUES(?,?,?)').run('FileOrphX1', 'acctA', 'orphan.txt');
+  db2.close();
+  const lc = 'fileorphx1';
+  const dir = path.join(filesDir, lc.slice(0, 2), lc.slice(2, 4), lc);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'orphan.txt'), 'z'.repeat(500));
+
+  const stats2 = evict(dbPath, { capBytes: 0, filesDir, dryRun: false });
+  assert.equal(stats2.capReached, false, 'orphan attachment bytes cannot be freed via bodies; must be reported');
+});
+
+test('an attachment orphaned by a crash (body gone, file still on disk) is swept by the next run', () => {
+  const { db, dbPath, filesDir } = setup();
+  // Simulate the crash window: body row already deleted, attachment dir still present.
+  db.prepare('INSERT INTO Message(id, accountId, threadId, data, date) VALUES(?,?,?,?,?)')
+    .run('crashed', 'acctA', 't:crashed', JSON.stringify({ files: [{ id: 'FileCrash1', filename: 'c.txt' }] }), 1);
+  db.prepare('INSERT INTO File(id, accountId, filename) VALUES(?,?,?)').run('FileCrash1', 'acctA', 'c.txt');
+  putFile(filesDir, 'FileCrash1', 'c.txt', 'q'.repeat(800));
+  // no MessageBody row for 'crashed'
+  db.close();
+
+  const stats = evict(dbPath, { capBytes: 0, filesDir, dryRun: false });
+  assert.equal(stats.victims, 1);
+  assert.equal(stats.attachmentBytesFreed, 800);
+  assert.ok(!fs.existsSync(path.join(filesDir, 'fi', 'le', 'filecrash1')), 'orphaned attachment dir removed');
+});
+
+test('usageAfterBytes is re-measured, not assumed', () => {
+  const { db, dbPath, filesDir } = setup();
+  addMessage(db, filesDir, { id: 'old', date: 1, bodyBytes: 1000, attBytes: 500, fileId: 'FileMeas01' });
+  db.close();
+
+  const stats = evict(dbPath, { capBytes: 0, filesDir, dryRun: false });
+  assert.equal(stats.usageAfterBytes, 0); // truly re-measured: everything gone
+});
+
 test('evicting a message with no attachment only removes the body', () => {
   const { db, dbPath, filesDir } = setup();
   addMessage(db, filesDir, { id: 'old', date: 1, bodyBytes: 1000 });

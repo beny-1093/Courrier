@@ -10,16 +10,20 @@ function attachmentDir(fileId) {
   return path.join(id.slice(0, 2), id.slice(2, 4), id);
 }
 
-// Absolute path of the single (non-dot) file in the attachment dir, or null.
-function resolveFilePath(fileId, filesDir) {
+// Absolute paths of every (non-dot) file in the attachment dir; [] if none.
+function listFilePaths(fileId, filesDir) {
   const rel = attachmentDir(fileId);
-  if (!rel || !filesDir) return null;
+  if (!rel || !filesDir) return [];
   const dir = path.join(filesDir, rel);
   let entries;
-  try { entries = fs.readdirSync(dir); } catch (_) { return null; }
-  const files = entries.filter((e) => !e.startsWith('.'));
-  if (files.length === 0) return null;
-  return path.join(dir, files[0]);
+  try { entries = fs.readdirSync(dir); } catch (_) { return []; }
+  return entries.filter((e) => !e.startsWith('.')).map((e) => path.join(dir, e));
 }
 
-module.exports = { attachmentDir, resolveFilePath };
+// Absolute path of the first (non-dot) file in the attachment dir, or null.
+function resolveFilePath(fileId, filesDir) {
+  const files = listFilePaths(fileId, filesDir);
+  return files.length > 0 ? files[0] : null;
+}
+
+module.exports = { attachmentDir, resolveFilePath, listFilePaths };

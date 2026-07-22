@@ -13,6 +13,7 @@ mkdir -p "$BACKUP_DIR"
 
 # shellcheck source=lib/mailspring-safety.sh
 source "$REPO_DIR/scripts/lib/mailspring-safety.sh"
+acquire_db_lock
 
 case "$CMD" in
   backup)

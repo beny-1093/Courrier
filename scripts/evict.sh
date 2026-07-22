@@ -14,9 +14,17 @@ mkdir -p "$BACKUP_DIR"
 
 # shellcheck source=lib/mailspring-safety.sh
 source "$REPO_DIR/scripts/lib/mailspring-safety.sh"
+acquire_db_lock
 
 APPLY=0
-[ "${1:-}" = "--apply" ] && APPLY=1
+case "${1:-}" in
+  --apply) APPLY=1 ;;
+  "") ;;
+  *)
+    echo "usage: $0 [--apply]   (no args = dry run)" >&2
+    exit 2
+    ;;
+esac
 
 quit_mailspring
 if ! dest="$(backup)"; then
