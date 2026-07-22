@@ -129,8 +129,14 @@ function makeFixtureDb() {
     .run('m3', 't:A', mkMsg('m3', {
       files: [{ filename: 'facture2024.pdf', contentType: 'application/pdf', messageId: 'm3' }],
     }), 3);
+  // Thread B has its own distinct participants (must NOT overlap Thread A's,
+  // so participant-address searches resolve to a single thread).
   db.prepare('INSERT INTO Message(id, threadId, data, date) VALUES(?,?,?,?)')
-    .run('m4', 't:B', mkMsg('m4', {}), 1);
+    .run('m4', 't:B', JSON.stringify({
+      from: [{ email: 'news@banana.org', name: 'Banana News' }],
+      to: [{ email: 'reader@banana.org', name: 'Reader' }],
+      cc: [], bcc: [],
+    }), 1);
 
   db.prepare('INSERT INTO MessageBody(id, value) VALUES(?,?)')
     .run('m1', '<html><body><p>hello world</p></body></html>');
@@ -227,6 +233,20 @@ test('decodes common and numeric entities', () => {
 test('inserts a space at block boundaries so words do not merge', () => {
   assert.equal(stripHtml('<p>foo</p><p>bar</p>'), 'foo bar');
 });
+
+test('strips HTML comments including a > inside and MSO conditionals', () => {
+  assert.equal(stripHtml('<p>hello</p><!-- a comment with > inside --> <p>world</p>'), 'hello world');
+  assert.equal(stripHtml('<!--[if gte mso 9]><xml>junk</xml><![endif]-->real text'), 'real text');
+});
+
+test('inline tags do not split words (Outlook-style markup)', () => {
+  assert.equal(stripHtml('wo<span>rd</span>hi'), 'wordhi');
+  assert.equal(stripHtml('<span>He</span><span>llo</span> <span>Wor</span><span>ld</span>'), 'Hello World');
+});
+
+test('block tags still separate adjacent text', () => {
+  assert.equal(stripHtml('<td>a</td><td>b</td>'), 'a b');
+});
 ```
 
 - [ ] **Step 2: Run to verify it fails**
@@ -246,12 +266,19 @@ const NAMED = {
   '&quot;': '"', '&#39;': "'", '&apos;': "'", '&eacute;': 'é',
 };
 
+// Block-level tags become a space (word boundary); inline tags are removed
+// with no space so runs split across inline markup (e.g. Outlook <span>s) rejoin.
+const BLOCK_TAGS = /<\/?(br|hr|p|div|li|tr|td|th|thead|tbody|caption|h[1-6]|table|ul|ol|dl|dt|dd|blockquote|pre|section|article|header|footer|nav|aside|main|address|figure)\b[^>]*>/gi;
+
 function stripHtml(input) {
   if (!input) return '';
   let s = String(input);
+  // Remove comments first (incl. Outlook/MSO conditionals and any '>' inside the
+  // comment body) so their contents don't leak into the indexed text.
+  s = s.replace(/<!--[\s\S]*?-->/g, ' ');
   s = s.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
-  s = s.replace(/<\/?(br|p|div|li|tr|td|th|h[1-6]|table|ul|ol|blockquote|section|article)\b[^>]*>/gi, ' ');
-  s = s.replace(/<[^>]+>/g, ' ');
+  s = s.replace(BLOCK_TAGS, ' ');
+  s = s.replace(/<[^>]+>/g, '');
   s = s.replace(/&nbsp;|&amp;|&lt;|&gt;|&quot;|&#39;|&apos;|&eacute;/g, (m) => NAMED[m]);
   s = s.replace(/&#(\d+);/g, (_, n) => safeCodePoint(parseInt(n, 10)));
   s = s.replace(/&#x([0-9a-fA-F]+);/g, (_, n) => safeCodePoint(parseInt(n, 16)));
@@ -269,7 +296,7 @@ module.exports = { stripHtml };
 - [ ] **Step 4: Run to verify it passes**
 
 Run: `node --test test/strip-html.test.js`
-Expected: PASS (5 tests).
+Expected: PASS (7 tests).
 
 - [ ] **Step 5: Commit**
 
@@ -544,7 +571,10 @@ test('attachment filename and participant address are findable', () => {
   const db = new Database(dbPath, { readonly: true });
   assert.deepEqual(matchIds(db, 'facture2024'), ['t:A']);
   assert.deepEqual(matchIds(db, 'byconsulting'), ['t:A']);
-  assert.deepEqual(matchIds(db, 'example.fr'), ['t:A']);
+  // A term containing '.' must be phrase-quoted for FTS5 (bare "example.fr" is a
+  // syntax error). Mailspring's own query builder quotes terms; the raw test query
+  // must do the same.
+  assert.deepEqual(matchIds(db, '"example.fr"'), ['t:A']);
   db.close();
 });
 
@@ -573,6 +603,40 @@ test('reindex is idempotent (second run keeps counts stable)', () => {
   reindex(dbPath);
   const stats = reindex(dbPath);
   assert.equal(stats.rows, 2);
+});
+
+// Safety-critical: the rebuild runs against the user's ONLY ThreadSearch copy.
+// A failure anywhere in the transaction must roll back the DROP+CREATE+inserts.
+test('a failure during rebuild rolls back, leaving the original index intact', () => {
+  const dbPath = makeFixtureDb();
+  const snapshot = () => {
+    const db = new Database(dbPath, { readonly: true });
+    const schema = db.prepare("SELECT sql FROM sqlite_master WHERE name='ThreadSearch'").get().sql;
+    const rows = db.prepare('SELECT rowid, content_id, subject, to_, from_, categories, body FROM ThreadSearch ORDER BY rowid').all();
+    db.close();
+    return { schema, rows };
+  };
+  const before = snapshot();
+  // An unknown tokenizer makes CREATE VIRTUAL TABLE throw *after* the DROP, inside
+  // the transaction — the strongest test that the DROP is rolled back too.
+  assert.throws(() => reindex(dbPath, { tokenizer: 'no_such_tokenizer_xyz' }), /no such tokenizer/);
+  const after = snapshot();
+  assert.equal(after.schema, before.schema, 'original tokenizer/schema must be preserved');
+  assert.deepEqual(after.rows, before.rows, 'original index rows must be untouched');
+});
+
+test('malformed Message.data JSON is tolerated (does not crash the rebuild)', () => {
+  const dbPath = makeFixtureDb();
+  const seed = new Database(dbPath);
+  seed.prepare("INSERT INTO Message(id, threadId, data, date) VALUES('mX', 't:B', 'not valid json', 9)").run();
+  seed.close();
+  let stats;
+  assert.doesNotThrow(() => { stats = reindex(dbPath); });
+  assert.equal(stats.rows, 2);
+  assert.equal(stats.messagesSeen, 5);
+  const db = new Database(dbPath, { readonly: true });
+  assert.deepEqual(matchIds(db, 'pineapple'), ['t:A']);
+  db.close();
 });
 ```
 
@@ -667,6 +731,10 @@ Create `test/verify.test.js`:
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const Database = require('better-sqlite3');
 const { reindex } = require('../src/reindex/reindex');
 const { verify } = require('../src/reindex/verify');
 const { makeFixtureDb } = require('./helpers/fixture-db');
@@ -692,6 +760,32 @@ test('verify fails when a golden query does not hit its expected thread', () => 
   reindex(dbPath);
   const result = verify(dbPath, [{ match: 'pineapple', expect: 't:B' }]);
   assert.equal(result.ok, false);
+});
+
+test('verify never certifies an empty index (zero threads)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'courrier-empty-'));
+  const dbPath = path.join(dir, 'edgehill.db');
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE Thread (id TEXT PRIMARY KEY, subject TEXT, data TEXT);
+    CREATE VIRTUAL TABLE ThreadSearch USING fts5(content_id UNINDEXED, subject, to_, from_, categories, body);
+  `);
+  db.close();
+  const result = verify(dbPath, []);
+  assert.equal(result.thCount, 0);
+  assert.equal(result.tsCount, 0);
+  assert.equal(result.ok, false); // 0 === 0 must NOT be treated as a pass
+});
+
+test('a malformed golden MATCH fails closed instead of throwing', () => {
+  const dbPath = makeFixtureDb();
+  reindex(dbPath);
+  let result;
+  // bare 'example.fr' is an FTS5 syntax error (the '.') — verify must not throw
+  assert.doesNotThrow(() => { result = verify(dbPath, [{ match: 'example.fr', expect: 't:A' }]); });
+  assert.equal(result.ok, false);
+  assert.equal(result.goldenResults[0].ok, false);
+  assert.ok(result.goldenResults[0].error, 'the FTS5 error message should be captured');
 });
 ```
 
@@ -720,13 +814,22 @@ function verify(dbPath, goldens) {
     ).get().c;
 
     const goldenResults = checks.map((g) => {
-      const hits = db.prepare('SELECT content_id FROM ThreadSearch WHERE ThreadSearch MATCH ?')
-        .all(g.match).map((r) => r.content_id);
-      return { match: g.match, expect: g.expect, ok: hits.includes(g.expect), hits };
+      let hits = [];
+      let error = null;
+      try {
+        // A malformed FTS5 MATCH (e.g. an unquoted term with '.') must fail the
+        // golden closed, not throw and crash the whole verification.
+        hits = db.prepare('SELECT content_id FROM ThreadSearch WHERE ThreadSearch MATCH ?')
+          .all(g.match).map((r) => r.content_id);
+      } catch (e) {
+        error = e.message;
+      }
+      return { match: g.match, expect: g.expect, ok: error === null && hits.includes(g.expect), hits, error };
     });
 
     const ok =
       integrity === 'ok' &&
+      thCount > 0 &&            // never certify an empty index (wiped/wrong DB)
       tsCount === thCount &&
       tsCount === linked &&
       goldenResults.every((g) => g.ok);
@@ -773,16 +876,33 @@ Create `test/cli-reindex.test.js`:
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const path = require('node:path');
 const { makeFixtureDb } = require('./helpers/fixture-db');
 
+const SCRIPT = path.join(__dirname, '..', 'scripts', 'reindex.js');
+
 test('CLI reindexes a given DB path and prints stats, exit 0', () => {
   const dbPath = makeFixtureDb();
-  const script = path.join(__dirname, '..', 'scripts', 'reindex.js');
-  const out = execFileSync('node', [script, dbPath], { encoding: 'utf8' });
+  const out = execFileSync('node', [SCRIPT, dbPath], { encoding: 'utf8' });
   assert.match(out, /\[reindex\]/);
   assert.match(out, /"rows":2/);
+  assert.match(out, /\[verify\].*"ok":true/s);
+});
+
+test('bare invocation refuses to touch the live DB (exit 2, no DB opened)', () => {
+  // No path arg, no COURRIER_DB, no override → must refuse before opening any DB.
+  const env = Object.assign({}, process.env, { COURRIER_DB: '', COURRIER_ALLOW_LIVE: '' });
+  const r = spawnSync('node', [SCRIPT], { encoding: 'utf8', env });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /Refusing to reindex the live Mailspring DB/);
+  assert.doesNotMatch(r.stdout, /\[reindex\] \{/); // never got as far as running
+});
+
+test('an explicit COURRIER_DB path is allowed (safe-db.sh invocation path)', () => {
+  const dbPath = makeFixtureDb();
+  const env = Object.assign({}, process.env, { COURRIER_DB: dbPath, COURRIER_ALLOW_LIVE: '' });
+  const out = execFileSync('node', [SCRIPT], { encoding: 'utf8', env });
   assert.match(out, /\[verify\].*"ok":true/s);
 });
 ```
@@ -807,19 +927,38 @@ const { verify } = require('../src/reindex/verify');
 const DEFAULT_DB = path.join(
   os.homedir(), 'Library', 'Application Support', 'Mailspring', 'edgehill.db'
 );
-const dbPath = process.argv[2] || process.env.COURRIER_DB || DEFAULT_DB;
+// An explicit path (argv or COURRIER_DB) is how safe-db.sh invokes this after it
+// has quit Mailspring and taken a backup. A *bare* invocation falls back to the
+// live DB with no backup and Mailspring possibly still writing — refuse that
+// unless the caller explicitly opts in.
+const explicitPath = process.argv[2] || process.env.COURRIER_DB;
+const dbPath = explicitPath || DEFAULT_DB;
 
-const stats = reindex(dbPath);
-console.log('[reindex]', JSON.stringify(stats));
+if (!explicitPath && process.env.COURRIER_ALLOW_LIVE !== '1') {
+  console.error('[reindex] Refusing to reindex the live Mailspring DB directly (no backup, Mailspring may be running).');
+  console.error('[reindex] Run it safely:   ./scripts/safe-db.sh reindex   (quits Mailspring + backs up first)');
+  console.error('[reindex] Or pass an explicit DB path, or set COURRIER_ALLOW_LIVE=1 to override.');
+  process.exit(2);
+}
 
-const result = verify(dbPath, []);
-console.log('[verify]', JSON.stringify({
-  ok: result.ok, integrity: result.integrity,
-  tsCount: result.tsCount, thCount: result.thCount, linked: result.linked,
-}));
+try {
+  const stats = reindex(dbPath);
+  console.log('[reindex]', JSON.stringify(stats));
 
-if (!result.ok) {
-  console.error('[reindex] VERIFICATION FAILED');
+  const result = verify(dbPath, []);
+  console.log('[verify]', JSON.stringify({
+    ok: result.ok, integrity: result.integrity,
+    tsCount: result.tsCount, thCount: result.thCount, linked: result.linked,
+  }));
+
+  if (!result.ok) {
+    console.error('[reindex] VERIFICATION FAILED');
+    process.exit(1);
+  }
+} catch (e) {
+  // Structured failure so safe-db.sh's captured output is diagnosable
+  // (e.g. SQLITE_BUSY when Mailspring still holds the DB, missing file, etc.).
+  console.error('[reindex] ERROR:', e && e.message ? e.message : e);
   process.exit(1);
 }
 ```
@@ -852,8 +991,9 @@ Create `test/safe-db.test.js`:
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const Database = require('better-sqlite3');
 const { makeFixtureDb } = require('./helpers/fixture-db');
@@ -861,22 +1001,64 @@ const { makeFixtureDb } = require('./helpers/fixture-db');
 const repo = path.join(__dirname, '..');
 const script = path.join(repo, 'scripts', 'safe-db.sh');
 // COURRIER_SKIP_QUIT/NO_RELAUNCH keep the test from touching a real Mailspring.
-const env = Object.assign({}, process.env, { COURRIER_SKIP_QUIT: '1', COURRIER_NO_RELAUNCH: '1' });
+const base = { COURRIER_SKIP_QUIT: '1', COURRIER_NO_RELAUNCH: '1' };
+
+function runEnv(extra) {
+  return Object.assign({}, process.env, base, extra);
+}
+function freshBackupDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'courrier-bk-'));
+}
+function matchCount(dbPath, term) {
+  const db = new Database(dbPath, { readonly: true });
+  const n = db.prepare('SELECT content_id FROM ThreadSearch WHERE ThreadSearch MATCH ?').all(term).length;
+  db.close();
+  return n;
+}
 
 test('safe-db.sh reindex backs up then rebuilds the index', () => {
   const dbPath = makeFixtureDb();
-  const runEnv = Object.assign({}, env, { COURRIER_DB: dbPath });
-  const out = execFileSync('bash', [script, 'reindex'], { encoding: 'utf8', env: runEnv });
+  const backupDir = freshBackupDir();
+  const out = execFileSync('bash', [script, 'reindex'],
+    { encoding: 'utf8', env: runEnv({ COURRIER_DB: dbPath, COURRIER_BACKUP_DIR: backupDir }) });
   assert.match(out, /Backed up/);
   assert.match(out, /Reindex OK/);
-
-  const db = new Database(dbPath, { readonly: true });
-  const hits = db.prepare("SELECT content_id FROM ThreadSearch WHERE ThreadSearch MATCH 'pineapple'").all();
-  assert.deepEqual(hits.map((r) => r.content_id), ['t:A']);
-  db.close();
-
-  const backups = fs.readdirSync(path.join(repo, '.backups')).filter((f) => f.startsWith('edgehill.db-'));
+  assert.equal(matchCount(dbPath, 'pineapple'), 1); // deep keyword now findable
+  const backups = fs.readdirSync(backupDir).filter((f) => f.startsWith('edgehill.db-'));
   assert.ok(backups.length >= 1);
+});
+
+test('rollback with no backups reports it and exits 1 (not a silent death)', () => {
+  const dbPath = makeFixtureDb();
+  const backupDir = freshBackupDir(); // empty
+  const r = spawnSync('bash', [script, 'rollback'],
+    { encoding: 'utf8', env: runEnv({ COURRIER_DB: dbPath, COURRIER_BACKUP_DIR: backupDir }) });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout + r.stderr, /No backup to restore/);
+});
+
+test('reindex then rollback restores the pre-reindex DB', () => {
+  const dbPath = makeFixtureDb();
+  const backupDir = freshBackupDir();
+  const env = runEnv({ COURRIER_DB: dbPath, COURRIER_BACKUP_DIR: backupDir });
+  assert.equal(matchCount(dbPath, 'pineapple'), 0);           // before: not findable
+  execFileSync('bash', [script, 'reindex'], { encoding: 'utf8', env });
+  assert.equal(matchCount(dbPath, 'pineapple'), 1);           // after reindex: findable
+  execFileSync('bash', [script, 'rollback'], { encoding: 'utf8', env });
+  assert.equal(matchCount(dbPath, 'pineapple'), 0);           // after rollback: back to original
+});
+
+test('a failing reindex restores the backup and exits non-zero', () => {
+  const dbPath = makeFixtureDb();
+  const backupDir = freshBackupDir();
+  const seed = new Database(dbPath);
+  seed.exec('DROP TABLE Thread');   // makes reindex throw "no such table: Thread"
+  seed.close();
+  const r = spawnSync('bash', [script, 'reindex'],
+    { encoding: 'utf8', env: runEnv({ COURRIER_DB: dbPath, COURRIER_BACKUP_DIR: backupDir }) });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout + r.stderr, /Reindex FAILED/);
+  assert.match(r.stdout + r.stderr, /Restored/);
 });
 ```
 
@@ -900,14 +1082,29 @@ REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DB="${COURRIER_DB:-$HOME/Library/Application Support/Mailspring/edgehill.db}"
 DB_DIR="$(cd "$(dirname "$DB")" && pwd)"
 DB_BASE="$(basename "$DB")"
-BACKUP_DIR="$REPO_DIR/.backups"
+BACKUP_DIR="${COURRIER_BACKUP_DIR:-$REPO_DIR/.backups}"
 mkdir -p "$BACKUP_DIR"
+
+relaunch() {
+  [ "${COURRIER_NO_RELAUNCH:-}" = "1" ] || open -a Mailspring 2>/dev/null || true
+}
 
 quit_mailspring() {
   [ "${COURRIER_SKIP_QUIT:-}" = "1" ] && return 0
   pkill -x Mailspring 2>/dev/null || true
   pkill -x mailsync 2>/dev/null || true
-  sleep 2
+  # Bounded wait: verify the native writer actually released the DB before we
+  # snapshot/rewrite it. A torn backup or a reindex racing a live writer is worse
+  # than a skipped run, so abort (leaving Mailspring up) rather than proceed.
+  local i
+  for i in $(seq 1 20); do
+    if ! pgrep -x mailsync >/dev/null 2>&1 && ! pgrep -x Mailspring >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  echo "ABORT: Mailspring/mailsync still running after 10s — refusing to touch the DB." >&2
+  exit 1
 }
 
 backup() {
@@ -917,14 +1114,25 @@ backup() {
   dest="$BACKUP_DIR/${DB_BASE}-${ts}.tar.gz"
   ( cd "$DB_DIR" && tar -czf "$dest" "$DB_BASE" ${DB_BASE}-wal ${DB_BASE}-shm 2>/dev/null ) \
     || ( cd "$DB_DIR" && tar -czf "$dest" "$DB_BASE" )
-  ls -1t "$BACKUP_DIR/${DB_BASE}-"*.tar.gz 2>/dev/null | tail -n +4 | xargs -r rm -f
+  if [ ! -f "$dest" ]; then
+    echo "backup failed: $dest was not created" >&2
+    return 1
+  fi
+  # Keep the 3 most recent backups. '|| true' so a zero-match glob under
+  # 'set -o pipefail' can't kill the script.
+  ls -1t "$BACKUP_DIR/${DB_BASE}-"*.tar.gz 2>/dev/null | tail -n +4 | xargs -r rm -f || true
   echo "$dest"
 }
 
 restore_latest() {
   local latest
-  latest="$(ls -1t "$BACKUP_DIR/${DB_BASE}-"*.tar.gz 2>/dev/null | head -1)"
-  [ -n "$latest" ] || { echo "No backup to restore"; exit 1; }
+  # '|| true' so a zero-match glob under pipefail doesn't abort before the guard
+  # below (which is the whole point of a "no backup" message).
+  latest="$(ls -1t "$BACKUP_DIR/${DB_BASE}-"*.tar.gz 2>/dev/null | head -1 || true)"
+  if [ -z "$latest" ]; then
+    echo "No backup to restore"
+    return 1
+  fi
   ( cd "$DB_DIR" && tar -xzf "$latest" )
   echo "Restored $latest"
 }
@@ -932,19 +1140,30 @@ restore_latest() {
 case "$CMD" in
   reindex)
     quit_mailspring
-    dest="$(backup)"; echo "Backed up -> $dest"
+    if ! dest="$(backup)"; then
+      echo "Backup failed — not reindexing." >&2
+      relaunch
+      exit 1
+    fi
+    echo "Backed up -> $dest"
     if node "$REPO_DIR/scripts/reindex.js" "$DB"; then
       echo "Reindex OK"
     else
       echo "Reindex FAILED — restoring backup"
-      restore_latest
+      restore_latest || echo "WARNING: restore also failed" >&2
+      relaunch
       exit 1
     fi
-    [ "${COURRIER_NO_RELAUNCH:-}" = "1" ] || open -a Mailspring 2>/dev/null || true
+    relaunch
     ;;
   rollback)
     quit_mailspring
-    restore_latest
+    if restore_latest; then
+      relaunch
+    else
+      relaunch
+      exit 1
+    fi
     ;;
   *)
     echo "usage: $0 {reindex|rollback}"
@@ -994,13 +1213,15 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
-const plist = path.join(__dirname, '..', 'launchd', 'com.courrier.reindex.plist');
+const repo = path.join(__dirname, '..');
+const plist = path.join(repo, 'launchd', 'com.courrier.reindex.plist');
+const enableScript = path.join(repo, 'scripts', 'enable-reindex.sh');
 
-test('plist exists and is valid, runs safe-db.sh reindex nightly', () => {
+test('plist template exists, lints, and schedules safe-db.sh reindex nightly', () => {
   assert.ok(fs.existsSync(plist), 'plist missing');
-  // plutil -lint validates the plist XML/format.
   const out = execFileSync('plutil', ['-lint', plist], { encoding: 'utf8' });
   assert.match(out, /OK/);
   const body = fs.readFileSync(plist, 'utf8');
@@ -1008,6 +1229,34 @@ test('plist exists and is valid, runs safe-db.sh reindex nightly', () => {
   assert.match(body, /safe-db\.sh/);
   assert.match(body, /reindex/);
   assert.match(body, /StartCalendarInterval/);
+});
+
+test('plist does not run at load (enabling only schedules, never fires a live reindex)', () => {
+  const body = fs.readFileSync(plist, 'utf8');
+  assert.match(body, /<key>RunAtLoad<\/key>\s*<false\/>/);
+});
+
+test('plist sets a PATH so launchd can find node at 03:00', () => {
+  const body = fs.readFileSync(plist, 'utf8');
+  assert.match(body, /<key>EnvironmentVariables<\/key>/);
+  assert.match(body, /<key>PATH<\/key>/);
+});
+
+test('enable --render produces a valid plist whose DECODED path is the real repo (handles & in the path)', () => {
+  // Render is side-effect free — does NOT install/bootstrap. Verifies the plist
+  // parses (the & in my_apps&tools must be XML-escaped) AND that the value launchd
+  // would see is the true repo path.
+  const outFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'courrier-plist-')), 'rendered.plist');
+  execFileSync('bash', [enableScript, '--render', outFile], { encoding: 'utf8' });
+  const rendered = fs.readFileSync(outFile, 'utf8');
+  assert.doesNotMatch(rendered, /__REPO_DIR__/);
+  assert.doesNotMatch(rendered, /__NODE_BIN__/);
+  const json = JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', outFile], { encoding: 'utf8' }));
+  assert.deepEqual(json.ProgramArguments, ['/bin/bash', `${repo}/scripts/safe-db.sh`, 'reindex']);
+  assert.equal(json.RunAtLoad, false);
+  assert.ok(json.EnvironmentVariables && typeof json.EnvironmentVariables.PATH === 'string');
+  assert.match(json.EnvironmentVariables.PATH, /\/bin/);
+  assert.equal(json.StandardOutPath, `${repo}/.backups/reindex.log`);
 });
 ```
 
@@ -1033,6 +1282,13 @@ Create `launchd/com.courrier.reindex.plist` (replace `__REPO_DIR__` with the abs
     <string>__REPO_DIR__/scripts/safe-db.sh</string>
     <string>reindex</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- launchd runs with a minimal PATH; __NODE_BIN__ (filled in at install time)
+         makes `node` resolvable so safe-db.sh's reindex step actually runs. -->
+    <key>PATH</key>
+    <string>__NODE_BIN__:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
   <key>StartCalendarInterval</key>
   <dict>
     <key>Hour</key><integer>3</integer>
@@ -1048,6 +1304,8 @@ Create `launchd/com.courrier.reindex.plist` (replace `__REPO_DIR__` with the abs
 </plist>
 ```
 
+Note: `__REPO_DIR__`/`__NODE_BIN__` are placeholders. `enable-reindex.sh` substitutes them at install time (XML-escaping the repo path, which contains `&`).
+
 - [ ] **Step 4: Run to verify it passes**
 
 Run: `node --test test/reindex-plist.test.js`
@@ -1060,12 +1318,48 @@ Create `scripts/enable-reindex.sh`:
 ```bash
 #!/usr/bin/env bash
 # Install + load the nightly reindex launchd job for the current user.
+# Usage:
+#   ./scripts/enable-reindex.sh              install + bootstrap the job
+#   ./scripts/enable-reindex.sh --render F   only render the plist to file F (no install)
 set -euo pipefail
+
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 LABEL="com.courrier.reindex"
-DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
+TEMPLATE="$REPO_DIR/launchd/$LABEL.plist"
+
+NODE="$(command -v node || true)"
+[ -n "$NODE" ] || { echo "node not found on PATH — install Node / run 'npm install' first." >&2; exit 1; }
+NODE_BIN="$(dirname "$NODE")"
+
+# Render the template with a LITERAL string replace via node (already a dependency).
+# Both sed and bash 5.2 parameter expansion treat '&' in the replacement as the
+# matched text, which would corrupt this repo's path (my_apps&tools). node's
+# split().join() has no such special-character behavior. The plist is XML, so the
+# path (containing &) is also XML-escaped.
+render() {
+  node -e '
+    const fs = require("fs");
+    const [tpl, repo, nodebin] = process.argv.slice(1);
+    const xml = (x) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    let s = fs.readFileSync(tpl, "utf8");
+    s = s.split("__REPO_DIR__").join(xml(repo));
+    s = s.split("__NODE_BIN__").join(xml(nodebin));
+    process.stdout.write(s);
+  ' "$TEMPLATE" "$REPO_DIR" "$NODE_BIN"
+}
+
+if [ "${1:-}" = "--render" ]; then
+  [ -n "${2:-}" ] || { echo "usage: $0 --render <outfile>" >&2; exit 2; }
+  render > "$2"
+  echo "Rendered -> $2"
+  exit 0
+fi
+
+mkdir -p "$REPO_DIR/.backups"           # so launchd can open the log files
 mkdir -p "$HOME/Library/LaunchAgents"
-sed "s#__REPO_DIR__#$REPO_DIR#g" "$REPO_DIR/launchd/$LABEL.plist" > "$DEST"
+DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
+render > "$DEST"
+
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$DEST"
 echo "Loaded $LABEL (nightly 03:00). Logs: $REPO_DIR/.backups/reindex.log"

@@ -48,6 +48,74 @@ Existing backups before this workflow was set up:
 - `~/Downloads/MyMailSpring/backups/Mailspring.app-20260428-132300/` (1.19.1, modified)
 - `~/Downloads/MyMailSpring/backups/app-extracted-modified-1.19.1-20260428-132300/`
 
+## Search rebuild (Phase 1)
+
+Mailspring's native search misses email because its index under-covers your mail —
+nearly half of messages have no body stored locally, and each thread's index row
+holds only part of its text. Courrier rebuilds Mailspring's `ThreadSearch` full-text
+index **in place** from the complete local data: every message body in a thread,
+participant email addresses, and attachment filenames. The native Mailspring search
+bar then searches the richer index directly — no separate UI.
+
+The rebuild runs offline, behind a quit → back up → verify → rollback envelope, so it
+never races the running app and always leaves a restore point.
+
+```bash
+npm install                    # once (compiles better-sqlite3)
+npm test                       # run the full unit + integration suite
+
+./scripts/safe-db.sh reindex   # quit Mailspring, back up, rebuild, verify, relaunch
+./scripts/safe-db.sh rollback  # restore the most recent pre-reindex backup
+
+./scripts/enable-reindex.sh    # schedule the rebuild nightly at 03:00 (launchd)
+./scripts/disable-reindex.sh   # remove the nightly job
+```
+
+- **Always run the rebuild via `safe-db.sh`**, never `node scripts/reindex.js` directly —
+  the CLI refuses a bare run against the live DB (it has no backup/quit of its own).
+  `safe-db.sh` is the safe entry point.
+- Backups are timestamped `.tar.gz` archives in `.backups/` (last 3 kept; git-ignored).
+- The rebuild preserves the exact `ThreadSearch` schema, `rowid`, and `content_id`, so
+  the native search bar and `mailsync` keep working; it changes only the indexed
+  *content* plus a `remove_diacritics 2` tokenizer tidy-up. See
+  `docs/superpowers/specs/2026-07-21-courrier-search-rebuild-design.md` for the design
+  and `docs/superpowers/plans/2026-07-21-courrier-search-rebuild-phase1.md` for the build.
+
+**Not yet covered (Phase 2):** the ~476 emails whose bodies were never downloaded are
+made findable by subject/sender/date/attachment now, but not by body keyword until an
+opt-in IMAP backfill fetches their bodies.
+
+## Body backfill (Phase 2)
+
+Mailspring only downloads a message body when you open the message, so old/unopened
+mail has no body stored and is invisible to body-keyword search (≈42% of messages
+here). The `courrier-backfill` plugin drives Mailspring to fetch the missing bodies
+over IMAP — using Mailspring's own authenticated `mailsync` — then a reindex makes
+them searchable. It installs as a normal Mailspring plugin (no asar changes, no
+re-signing), auto-runs on launch (throttled), and is self-healing.
+
+```bash
+./scripts/install-backfill-plugin.sh     # copy the plugin into Mailspring's packages dir
+# restart Mailspring — it backfills missing bodies on launch (gentle: ~20 msgs / 5s)
+./scripts/safe-db.sh reindex             # index the newly-fetched bodies
+./scripts/uninstall-backfill-plugin.sh   # remove the plugin
+```
+
+Tuning (optional env, for the whole run): `COURRIER_BACKFILL_START_MS`,
+`COURRIER_BACKFILL_BATCH`, `COURRIER_BACKFILL_DELAY_MS`. A handful of bodies may be
+un-fetchable (drafts, or messages deleted on the server) and are simply retried on
+the next launch.
+
+**Result on this mailbox:** body-less messages dropped from ~493 to ~50 in a couple of
+minutes; those emails are now findable by their content after a reindex.
+
+## Roadmap: attachment-content search (Phase 3)
+
+The remaining gap to Outlook-quality search: Outlook rides macOS Spotlight, which
+extracts text from inside PDFs/Office attachments. A future phase would extract
+attachment text (`pdftotext`, `textutil`) into the index so content *inside*
+attachments is searchable — not just their filenames.
+
 ## Future: Cowork connector
 
 A separate plugin under `internal_packages/cowork-connector/` plus an external IMAP-watcher daemon for Titan. Tracked in TODO; not yet scaffolded. The plugin pattern keeps that work isolated from these unlock patches so neither survives the other.
