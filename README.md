@@ -109,12 +109,27 @@ the next launch.
 **Result on this mailbox:** body-less messages dropped from ~493 to ~50 in a couple of
 minutes; those emails are now findable by their content after a reindex.
 
-## Roadmap: attachment-content search (Phase 3)
+## Attachment-content search (Phase 3)
 
-The remaining gap to Outlook-quality search: Outlook rides macOS Spotlight, which
-extracts text from inside PDFs/Office attachments. A future phase would extract
-attachment text (`pdftotext`, `textutil`) into the index so content *inside*
-attachments is searchable — not just their filenames.
+Matches Outlook's ability to search text *inside* attachments (Outlook gets this
+from macOS Spotlight). The reindexer extracts text from document attachments —
+PDF via `pdftotext`, Office via `textutil`/XML-unzip, plain-text files — and
+appends it to each thread's search row, so a word that appears only inside a PDF
+or contract finds the email. It runs inside the offline `safe-db.sh reindex`
+(backed up + verified), is best-effort (a failing attachment is skipped), and caps
+each file at 32 KB so the index stays lean. Attachments are already downloaded
+locally by Mailspring, so no fetching is needed.
+
+```bash
+./scripts/safe-db.sh reindex   # extraction happens automatically during reindex
+```
+
+**Result on this mailbox:** 157 document attachments indexed; phrases like
+`"heads of terms"` or `"procurement specific"` that live only inside PDFs/docs now
+surface their emails.
+
+Completes the Outlook-parity search roadmap: full message bodies (Phase 2) +
+attachment contents (Phase 3), on top of the in-place index rebuild (Phase 1).
 
 ## Future: Cowork connector
 

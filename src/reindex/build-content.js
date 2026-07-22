@@ -16,6 +16,7 @@ function buildThreadContent(thread, messages) {
     to.forEach((x) => toSet.add(x));
     const text = stripHtml(m.body);
     if (text) bodyParts.push(text);
+    if (m.attachmentText) bodyParts.push(m.attachmentText); // extracted document-attachment text
     for (const f of (m.data && m.data.files) || []) {
       if (f && f.filename) fileParts.push(f.filename);
       if (f && f.contentType) fileParts.push(f.contentType);
