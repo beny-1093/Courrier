@@ -64,6 +64,15 @@ restore_latest() {
 }
 
 case "$CMD" in
+  backup)
+    quit_mailspring
+    if ! dest="$(backup)"; then
+      echo "Backup failed" >&2
+      relaunch
+      exit 1
+    fi
+    echo "Backed up -> $dest"
+    ;;
   reindex)
     quit_mailspring
     if ! dest="$(backup)"; then
@@ -92,7 +101,7 @@ case "$CMD" in
     fi
     ;;
   *)
-    echo "usage: $0 {reindex|rollback}"
+    echo "usage: $0 {backup|reindex|rollback}"
     exit 2
     ;;
 esac

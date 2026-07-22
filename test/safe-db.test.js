@@ -58,6 +58,19 @@ test('reindex then rollback restores the pre-reindex DB', () => {
   assert.equal(matchCount(dbPath, 'pineapple'), 0);           // after rollback: back to original
 });
 
+test('backup command backs up without reindexing or relaunching', () => {
+  const dbPath = makeFixtureDb();
+  const backupDir = freshBackupDir();
+  const before = matchCount(dbPath, 'pineapple');
+  const out = execFileSync('bash', [script, 'backup'],
+    { encoding: 'utf8', env: runEnv({ COURRIER_DB: dbPath, COURRIER_BACKUP_DIR: backupDir }) });
+  assert.match(out, /Backed up/);
+  assert.doesNotMatch(out, /Reindex/);
+  assert.equal(matchCount(dbPath, 'pineapple'), before); // untouched, no reindex ran
+  const backups = fs.readdirSync(backupDir).filter((f) => f.startsWith('edgehill.db-'));
+  assert.ok(backups.length >= 1);
+});
+
 test('a failing reindex restores the backup and exits non-zero', () => {
   const dbPath = makeFixtureDb();
   const backupDir = freshBackupDir();
