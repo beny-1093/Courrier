@@ -234,6 +234,11 @@ test('inserts a space at block boundaries so words do not merge', () => {
   assert.equal(stripHtml('<p>foo</p><p>bar</p>'), 'foo bar');
 });
 
+test('strips HTML comments including a > inside and MSO conditionals', () => {
+  assert.equal(stripHtml('<p>hello</p><!-- a comment with > inside --> <p>world</p>'), 'hello world');
+  assert.equal(stripHtml('<!--[if gte mso 9]><xml>junk</xml><![endif]-->real text'), 'real text');
+});
+
 test('inline tags do not split words (Outlook-style markup)', () => {
   assert.equal(stripHtml('wo<span>rd</span>hi'), 'wordhi');
   assert.equal(stripHtml('<span>He</span><span>llo</span> <span>Wor</span><span>ld</span>'), 'Hello World');
@@ -268,6 +273,9 @@ const BLOCK_TAGS = /<\/?(br|hr|p|div|li|tr|td|th|thead|tbody|caption|h[1-6]|tabl
 function stripHtml(input) {
   if (!input) return '';
   let s = String(input);
+  // Remove comments first (incl. Outlook/MSO conditionals and any '>' inside the
+  // comment body) so their contents don't leak into the indexed text.
+  s = s.replace(/<!--[\s\S]*?-->/g, ' ');
   s = s.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
   s = s.replace(BLOCK_TAGS, ' ');
   s = s.replace(/<[^>]+>/g, '');

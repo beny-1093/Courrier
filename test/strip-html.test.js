@@ -25,6 +25,11 @@ test('inserts a space at block boundaries so words do not merge', () => {
   assert.equal(stripHtml('<p>foo</p><p>bar</p>'), 'foo bar');
 });
 
+test('strips HTML comments including a > inside and MSO conditionals', () => {
+  assert.equal(stripHtml('<p>hello</p><!-- a comment with > inside --> <p>world</p>'), 'hello world');
+  assert.equal(stripHtml('<!--[if gte mso 9]><xml>junk</xml><![endif]-->real text'), 'real text');
+});
+
 test('inline tags do not split words (Outlook-style markup)', () => {
   assert.equal(stripHtml('wo<span>rd</span>hi'), 'wordhi');
   assert.equal(stripHtml('<span>He</span><span>llo</span> <span>Wor</span><span>ld</span>'), 'Hello World');

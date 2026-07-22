@@ -12,6 +12,9 @@ const BLOCK_TAGS = /<\/?(br|hr|p|div|li|tr|td|th|thead|tbody|caption|h[1-6]|tabl
 function stripHtml(input) {
   if (!input) return '';
   let s = String(input);
+  // Remove comments first (incl. Outlook/MSO conditionals and any '>' inside the
+  // comment body) so their contents don't leak into the indexed text.
+  s = s.replace(/<!--[\s\S]*?-->/g, ' ');
   s = s.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ');
   s = s.replace(BLOCK_TAGS, ' ');
   s = s.replace(/<[^>]+>/g, '');
