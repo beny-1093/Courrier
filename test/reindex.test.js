@@ -1,6 +1,9 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const Database = require('better-sqlite3');
 const { reindex } = require('../src/reindex/reindex');
 const { makeFixtureDb } = require('./helpers/fixture-db');
@@ -86,6 +89,69 @@ test('a failure during rebuild rolls back, leaving the original index intact', (
   const after = snapshot();
   assert.equal(after.schema, before.schema, 'original tokenizer/schema must be preserved');
   assert.deepEqual(after.rows, before.rows, 'original index rows must be untouched');
+});
+
+test('reindex caches stripped body text for future runs (Phase 4 text-preservation cache)', () => {
+  const dbPath = makeFixtureDb();
+  reindex(dbPath);
+  const db = new Database(dbPath, { readonly: true });
+  const row = db.prepare("SELECT text FROM CourrierTextCache WHERE id = ? AND kind = 'body'").get('m2');
+  db.close();
+  assert.equal(row.text, 'the secret pineapple codeword');
+});
+
+test('reindex falls back to cached body text after the MessageBody row is deleted (simulated eviction)', () => {
+  const dbPath = makeFixtureDb();
+  reindex(dbPath); // first pass populates the cache
+  const seed = new Database(dbPath);
+  seed.prepare('DELETE FROM MessageBody WHERE id = ?').run('m2'); // simulate eviction
+  seed.close();
+
+  const stats = reindex(dbPath);
+  assert.equal(stats.bodiesFromCache, 1);
+  const db = new Database(dbPath, { readonly: true });
+  const hits = matchIds(db, 'pineapple');
+  db.close();
+  assert.deepEqual(hits, ['t:A']); // still findable even though the body row is gone
+});
+
+test('reindex caches and falls back to extracted attachment text after the file is evicted', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'courrier-attach-cache-'));
+  const dbPath = path.join(dir, 'edgehill.db');
+  const filesDir = path.join(dir, 'files');
+  const seed = new Database(dbPath);
+  seed.exec(`
+    CREATE TABLE Thread (id TEXT PRIMARY KEY, subject TEXT, data TEXT);
+    CREATE TABLE Message (id TEXT PRIMARY KEY, threadId TEXT, data TEXT, date INTEGER);
+    CREATE TABLE MessageBody (id TEXT PRIMARY KEY, value TEXT);
+  `);
+  seed.prepare('INSERT INTO Thread(id, subject, data) VALUES(?,?,?)')
+    .run('t:C', 'Attachment thread', JSON.stringify({ folders: [], labels: [] }));
+  seed.prepare('INSERT INTO Message(id, threadId, data, date) VALUES(?,?,?,?)').run(
+    'mC', 't:C',
+    JSON.stringify({ from: [{ email: 'a@x.com' }], to: [{ email: 'b@x.com' }], files: [{ id: 'FileC1', filename: 'notes.txt' }] }),
+    1
+  );
+  seed.prepare('INSERT INTO MessageBody(id, value) VALUES(?,?)').run('mC', '<p>see attached</p>');
+  seed.close();
+
+  const attDir = path.join(filesDir, 'fi', 'le', 'filec1');
+  fs.mkdirSync(attDir, { recursive: true });
+  fs.writeFileSync(path.join(attDir, 'notes.txt'), 'RARE_ATTACHMENT_KEYWORD inside the text file');
+
+  let stats = reindex(dbPath, { filesDir });
+  assert.equal(stats.attachmentsIndexed, 1);
+  let db = new Database(dbPath, { readonly: true });
+  assert.deepEqual(matchIds(db, 'RARE_ATTACHMENT_KEYWORD'), ['t:C']);
+  db.close();
+
+  fs.rmSync(attDir, { recursive: true, force: true }); // simulate eviction of the attachment file
+
+  stats = reindex(dbPath, { filesDir });
+  assert.equal(stats.attachmentsFromCache, 1);
+  db = new Database(dbPath, { readonly: true });
+  assert.deepEqual(matchIds(db, 'RARE_ATTACHMENT_KEYWORD'), ['t:C']); // still findable
+  db.close();
 });
 
 test('malformed Message.data JSON is tolerated (does not crash the rebuild)', () => {
