@@ -85,6 +85,37 @@ npm test                       # run the full unit + integration suite
 made findable by subject/sender/date/attachment now, but not by body keyword until an
 opt-in IMAP backfill fetches their bodies.
 
+## Body backfill (Phase 2)
+
+Mailspring only downloads a message body when you open the message, so old/unopened
+mail has no body stored and is invisible to body-keyword search (≈42% of messages
+here). The `courrier-backfill` plugin drives Mailspring to fetch the missing bodies
+over IMAP — using Mailspring's own authenticated `mailsync` — then a reindex makes
+them searchable. It installs as a normal Mailspring plugin (no asar changes, no
+re-signing), auto-runs on launch (throttled), and is self-healing.
+
+```bash
+./scripts/install-backfill-plugin.sh     # copy the plugin into Mailspring's packages dir
+# restart Mailspring — it backfills missing bodies on launch (gentle: ~20 msgs / 5s)
+./scripts/safe-db.sh reindex             # index the newly-fetched bodies
+./scripts/uninstall-backfill-plugin.sh   # remove the plugin
+```
+
+Tuning (optional env, for the whole run): `COURRIER_BACKFILL_START_MS`,
+`COURRIER_BACKFILL_BATCH`, `COURRIER_BACKFILL_DELAY_MS`. A handful of bodies may be
+un-fetchable (drafts, or messages deleted on the server) and are simply retried on
+the next launch.
+
+**Result on this mailbox:** body-less messages dropped from ~493 to ~50 in a couple of
+minutes; those emails are now findable by their content after a reindex.
+
+## Roadmap: attachment-content search (Phase 3)
+
+The remaining gap to Outlook-quality search: Outlook rides macOS Spotlight, which
+extracts text from inside PDFs/Office attachments. A future phase would extract
+attachment text (`pdftotext`, `textutil`) into the index so content *inside*
+attachments is searchable — not just their filenames.
+
 ## Future: Cowork connector
 
 A separate plugin under `internal_packages/cowork-connector/` plus an external IMAP-watcher daemon for Titan. Tracked in TODO; not yet scaffolded. The plugin pattern keeps that work isolated from these unlock patches so neither survives the other.
