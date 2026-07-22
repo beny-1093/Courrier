@@ -15,6 +15,13 @@ const messages = [
   { id: 'm3', data: { files: [{ filename: 'facture2024.pdf', contentType: 'application/pdf' }] }, body: null },
 ];
 
+test('body includes extracted attachment text when present (Phase 3)', () => {
+  const msgs = [{ id: 'm1', data: {}, body: '<p>hi</p>', attachmentText: 'PINEAPPLEWORD inside a pdf' }];
+  const row = buildThreadContent(thread, msgs);
+  assert.match(row.body, /hi/);
+  assert.match(row.body, /PINEAPPLEWORD inside a pdf/);
+});
+
 test('preserves rowid and content_id from the thread', () => {
   const row = buildThreadContent(thread, messages);
   assert.equal(row.rowid, 7);
