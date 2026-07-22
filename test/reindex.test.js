@@ -66,3 +66,38 @@ test('reindex is idempotent (second run keeps counts stable)', () => {
   const stats = reindex(dbPath);
   assert.equal(stats.rows, 2);
 });
+
+// Safety-critical: the rebuild runs against the user's ONLY ThreadSearch copy.
+// A failure anywhere in the transaction must roll back the DROP+CREATE+inserts,
+// leaving the original index byte-for-byte intact.
+test('a failure during rebuild rolls back, leaving the original index intact', () => {
+  const dbPath = makeFixtureDb();
+  const snapshot = () => {
+    const db = new Database(dbPath, { readonly: true });
+    const schema = db.prepare("SELECT sql FROM sqlite_master WHERE name='ThreadSearch'").get().sql;
+    const rows = db.prepare('SELECT rowid, content_id, subject, to_, from_, categories, body FROM ThreadSearch ORDER BY rowid').all();
+    db.close();
+    return { schema, rows };
+  };
+  const before = snapshot();
+  // An unknown tokenizer makes CREATE VIRTUAL TABLE throw *after* the DROP, inside
+  // the transaction — the strongest test that the DROP is rolled back too.
+  assert.throws(() => reindex(dbPath, { tokenizer: 'no_such_tokenizer_xyz' }), /no such tokenizer/);
+  const after = snapshot();
+  assert.equal(after.schema, before.schema, 'original tokenizer/schema must be preserved');
+  assert.deepEqual(after.rows, before.rows, 'original index rows must be untouched');
+});
+
+test('malformed Message.data JSON is tolerated (does not crash the rebuild)', () => {
+  const dbPath = makeFixtureDb();
+  const seed = new Database(dbPath);
+  seed.prepare("INSERT INTO Message(id, threadId, data, date) VALUES('mX', 't:B', 'not valid json', 9)").run();
+  seed.close();
+  let stats;
+  assert.doesNotThrow(() => { stats = reindex(dbPath); });
+  assert.equal(stats.rows, 2);            // both threads still indexed
+  assert.equal(stats.messagesSeen, 5);    // the garbage message was counted, not skipped
+  const db = new Database(dbPath, { readonly: true });
+  assert.deepEqual(matchIds(db, 'pineapple'), ['t:A']); // good data still indexed alongside garbage
+  db.close();
+});
