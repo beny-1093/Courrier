@@ -983,8 +983,9 @@ Create `test/safe-db.test.js`:
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const Database = require('better-sqlite3');
 const { makeFixtureDb } = require('./helpers/fixture-db');
@@ -992,22 +993,64 @@ const { makeFixtureDb } = require('./helpers/fixture-db');
 const repo = path.join(__dirname, '..');
 const script = path.join(repo, 'scripts', 'safe-db.sh');
 // COURRIER_SKIP_QUIT/NO_RELAUNCH keep the test from touching a real Mailspring.
-const env = Object.assign({}, process.env, { COURRIER_SKIP_QUIT: '1', COURRIER_NO_RELAUNCH: '1' });
+const base = { COURRIER_SKIP_QUIT: '1', COURRIER_NO_RELAUNCH: '1' };
+
+function runEnv(extra) {
+  return Object.assign({}, process.env, base, extra);
+}
+function freshBackupDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'courrier-bk-'));
+}
+function matchCount(dbPath, term) {
+  const db = new Database(dbPath, { readonly: true });
+  const n = db.prepare('SELECT content_id FROM ThreadSearch WHERE ThreadSearch MATCH ?').all(term).length;
+  db.close();
+  return n;
+}
 
 test('safe-db.sh reindex backs up then rebuilds the index', () => {
   const dbPath = makeFixtureDb();
-  const runEnv = Object.assign({}, env, { COURRIER_DB: dbPath });
-  const out = execFileSync('bash', [script, 'reindex'], { encoding: 'utf8', env: runEnv });
+  const backupDir = freshBackupDir();
+  const out = execFileSync('bash', [script, 'reindex'],
+    { encoding: 'utf8', env: runEnv({ COURRIER_DB: dbPath, COURRIER_BACKUP_DIR: backupDir }) });
   assert.match(out, /Backed up/);
   assert.match(out, /Reindex OK/);
-
-  const db = new Database(dbPath, { readonly: true });
-  const hits = db.prepare("SELECT content_id FROM ThreadSearch WHERE ThreadSearch MATCH 'pineapple'").all();
-  assert.deepEqual(hits.map((r) => r.content_id), ['t:A']);
-  db.close();
-
-  const backups = fs.readdirSync(path.join(repo, '.backups')).filter((f) => f.startsWith('edgehill.db-'));
+  assert.equal(matchCount(dbPath, 'pineapple'), 1); // deep keyword now findable
+  const backups = fs.readdirSync(backupDir).filter((f) => f.startsWith('edgehill.db-'));
   assert.ok(backups.length >= 1);
+});
+
+test('rollback with no backups reports it and exits 1 (not a silent death)', () => {
+  const dbPath = makeFixtureDb();
+  const backupDir = freshBackupDir(); // empty
+  const r = spawnSync('bash', [script, 'rollback'],
+    { encoding: 'utf8', env: runEnv({ COURRIER_DB: dbPath, COURRIER_BACKUP_DIR: backupDir }) });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout + r.stderr, /No backup to restore/);
+});
+
+test('reindex then rollback restores the pre-reindex DB', () => {
+  const dbPath = makeFixtureDb();
+  const backupDir = freshBackupDir();
+  const env = runEnv({ COURRIER_DB: dbPath, COURRIER_BACKUP_DIR: backupDir });
+  assert.equal(matchCount(dbPath, 'pineapple'), 0);           // before: not findable
+  execFileSync('bash', [script, 'reindex'], { encoding: 'utf8', env });
+  assert.equal(matchCount(dbPath, 'pineapple'), 1);           // after reindex: findable
+  execFileSync('bash', [script, 'rollback'], { encoding: 'utf8', env });
+  assert.equal(matchCount(dbPath, 'pineapple'), 0);           // after rollback: back to original
+});
+
+test('a failing reindex restores the backup and exits non-zero', () => {
+  const dbPath = makeFixtureDb();
+  const backupDir = freshBackupDir();
+  const seed = new Database(dbPath);
+  seed.exec('DROP TABLE Thread');   // makes reindex throw "no such table: Thread"
+  seed.close();
+  const r = spawnSync('bash', [script, 'reindex'],
+    { encoding: 'utf8', env: runEnv({ COURRIER_DB: dbPath, COURRIER_BACKUP_DIR: backupDir }) });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout + r.stderr, /Reindex FAILED/);
+  assert.match(r.stdout + r.stderr, /Restored/);
 });
 ```
 
@@ -1031,14 +1074,29 @@ REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DB="${COURRIER_DB:-$HOME/Library/Application Support/Mailspring/edgehill.db}"
 DB_DIR="$(cd "$(dirname "$DB")" && pwd)"
 DB_BASE="$(basename "$DB")"
-BACKUP_DIR="$REPO_DIR/.backups"
+BACKUP_DIR="${COURRIER_BACKUP_DIR:-$REPO_DIR/.backups}"
 mkdir -p "$BACKUP_DIR"
+
+relaunch() {
+  [ "${COURRIER_NO_RELAUNCH:-}" = "1" ] || open -a Mailspring 2>/dev/null || true
+}
 
 quit_mailspring() {
   [ "${COURRIER_SKIP_QUIT:-}" = "1" ] && return 0
   pkill -x Mailspring 2>/dev/null || true
   pkill -x mailsync 2>/dev/null || true
-  sleep 2
+  # Bounded wait: verify the native writer actually released the DB before we
+  # snapshot/rewrite it. A torn backup or a reindex racing a live writer is worse
+  # than a skipped run, so abort (leaving Mailspring up) rather than proceed.
+  local i
+  for i in $(seq 1 20); do
+    if ! pgrep -x mailsync >/dev/null 2>&1 && ! pgrep -x Mailspring >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.5
+  done
+  echo "ABORT: Mailspring/mailsync still running after 10s — refusing to touch the DB." >&2
+  exit 1
 }
 
 backup() {
@@ -1048,14 +1106,25 @@ backup() {
   dest="$BACKUP_DIR/${DB_BASE}-${ts}.tar.gz"
   ( cd "$DB_DIR" && tar -czf "$dest" "$DB_BASE" ${DB_BASE}-wal ${DB_BASE}-shm 2>/dev/null ) \
     || ( cd "$DB_DIR" && tar -czf "$dest" "$DB_BASE" )
-  ls -1t "$BACKUP_DIR/${DB_BASE}-"*.tar.gz 2>/dev/null | tail -n +4 | xargs -r rm -f
+  if [ ! -f "$dest" ]; then
+    echo "backup failed: $dest was not created" >&2
+    return 1
+  fi
+  # Keep the 3 most recent backups. '|| true' so a zero-match glob under
+  # 'set -o pipefail' can't kill the script.
+  ls -1t "$BACKUP_DIR/${DB_BASE}-"*.tar.gz 2>/dev/null | tail -n +4 | xargs -r rm -f || true
   echo "$dest"
 }
 
 restore_latest() {
   local latest
-  latest="$(ls -1t "$BACKUP_DIR/${DB_BASE}-"*.tar.gz 2>/dev/null | head -1)"
-  [ -n "$latest" ] || { echo "No backup to restore"; exit 1; }
+  # '|| true' so a zero-match glob under pipefail doesn't abort before the guard
+  # below (which is the whole point of a "no backup" message).
+  latest="$(ls -1t "$BACKUP_DIR/${DB_BASE}-"*.tar.gz 2>/dev/null | head -1 || true)"
+  if [ -z "$latest" ]; then
+    echo "No backup to restore"
+    return 1
+  fi
   ( cd "$DB_DIR" && tar -xzf "$latest" )
   echo "Restored $latest"
 }
@@ -1063,19 +1132,30 @@ restore_latest() {
 case "$CMD" in
   reindex)
     quit_mailspring
-    dest="$(backup)"; echo "Backed up -> $dest"
+    if ! dest="$(backup)"; then
+      echo "Backup failed — not reindexing." >&2
+      relaunch
+      exit 1
+    fi
+    echo "Backed up -> $dest"
     if node "$REPO_DIR/scripts/reindex.js" "$DB"; then
       echo "Reindex OK"
     else
       echo "Reindex FAILED — restoring backup"
-      restore_latest
+      restore_latest || echo "WARNING: restore also failed" >&2
+      relaunch
       exit 1
     fi
-    [ "${COURRIER_NO_RELAUNCH:-}" = "1" ] || open -a Mailspring 2>/dev/null || true
+    relaunch
     ;;
   rollback)
     quit_mailspring
-    restore_latest
+    if restore_latest; then
+      relaunch
+    else
+      relaunch
+      exit 1
+    fi
     ;;
   *)
     echo "usage: $0 {reindex|rollback}"
