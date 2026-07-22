@@ -1,0 +1,8 @@
+{
+  "name": "courrier-backfill",
+  "version": "1.0.0",
+  "main": "lib/main",
+  "description": "Backfills missing message bodies so old mail becomes body-searchable.",
+  "engines": { "mailspring": "*" },
+  "windowTypes": { "default": true }
+}
