@@ -1,0 +1,8 @@
+{
+  "name": "courrier-storage",
+  "version": "1.0.0",
+  "main": "lib/main",
+  "description": "Storage preferences tab: per-inbox usage, cap control, Evict now.",
+  "engines": { "mailspring": "*" },
+  "windowTypes": { "default": true }
+}

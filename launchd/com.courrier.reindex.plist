@@ -7,7 +7,7 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
-    <string>__REPO_DIR__/scripts/safe-db.sh</string>
+    <string>__RUNTIME_DIR__/scripts/safe-db.sh</string>
     <string>reindex</string>
   </array>
   <key>EnvironmentVariables</key>
@@ -23,9 +23,9 @@
     <key>Minute</key><integer>0</integer>
   </dict>
   <key>StandardOutPath</key>
-  <string>__REPO_DIR__/.backups/reindex.log</string>
+  <string>__RUNTIME_DIR__/.backups/reindex.log</string>
   <key>StandardErrorPath</key>
-  <string>__REPO_DIR__/.backups/reindex.err.log</string>
+  <string>__RUNTIME_DIR__/.backups/reindex.err.log</string>
   <key>RunAtLoad</key>
   <false/>
 </dict>

@@ -7,7 +7,7 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
-    <string>__REPO_DIR__/scripts/evict.sh</string>
+    <string>__RUNTIME_DIR__/scripts/evict.sh</string>
     <string>--apply</string>
   </array>
   <key>EnvironmentVariables</key>
@@ -25,9 +25,9 @@
     <key>Minute</key><integer>15</integer>
   </dict>
   <key>StandardOutPath</key>
-  <string>__REPO_DIR__/.backups/evict.log</string>
+  <string>__RUNTIME_DIR__/.backups/evict.log</string>
   <key>StandardErrorPath</key>
-  <string>__REPO_DIR__/.backups/evict.err.log</string>
+  <string>__RUNTIME_DIR__/.backups/evict.err.log</string>
   <key>RunAtLoad</key>
   <false/>
 </dict>

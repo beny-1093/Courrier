@@ -33,22 +33,27 @@ test('plist sets a PATH so launchd can find node at 03:00', () => {
   assert.match(body, /<key>PATH<\/key>/);
 });
 
-test('enable --render produces a valid plist whose DECODED path is the real repo (handles & in the path)', () => {
-  // The repo path contains '&' (my_apps&tools). Render is side-effect free — it does
-  // NOT install or bootstrap anything. We verify the plist parses (valid XML — the &
-  // must be XML-escaped) AND that the value launchd would see is the true repo path.
+test('enable --render points the job at the TCC-safe runtime dir, NOT the repo in ~/Documents', () => {
+  // launchd agents cannot read ~/Documents (TCC): running the repo copy fails
+  // with "Operation not permitted". The job must run a synced runtime copy
+  // under ~/Library instead. COURRIER_RUNTIME_DIR overrides for this test.
+  const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'courrier-runtime-'));
   const outFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'courrier-plist-')), 'rendered.plist');
-  execFileSync('bash', [enableScript, '--render', outFile], { encoding: 'utf8' });
+  execFileSync('bash', [enableScript, '--render', outFile], {
+    encoding: 'utf8',
+    env: Object.assign({}, process.env, { COURRIER_RUNTIME_DIR: runtimeDir }),
+  });
   const rendered = fs.readFileSync(outFile, 'utf8');
 
-  assert.doesNotMatch(rendered, /__REPO_DIR__/, 'no repo placeholder should remain');
+  assert.doesNotMatch(rendered, /__RUNTIME_DIR__/, 'no runtime placeholder should remain');
   assert.doesNotMatch(rendered, /__NODE_BIN__/, 'no node-bin placeholder should remain');
 
   // Parse the plist the way launchd will (plutil → json) and check the resolved values.
   const json = JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', outFile], { encoding: 'utf8' }));
-  assert.deepEqual(json.ProgramArguments, ['/bin/bash', `${repo}/scripts/safe-db.sh`, 'reindex']);
+  assert.deepEqual(json.ProgramArguments, ['/bin/bash', `${runtimeDir}/scripts/safe-db.sh`, 'reindex']);
+  assert.ok(!json.ProgramArguments[1].includes('Documents'), 'must not execute from TCC-protected ~/Documents');
   assert.equal(json.RunAtLoad, false);
   assert.ok(json.EnvironmentVariables && typeof json.EnvironmentVariables.PATH === 'string');
   assert.match(json.EnvironmentVariables.PATH, /\/bin/);
-  assert.equal(json.StandardOutPath, `${repo}/.backups/reindex.log`);
+  assert.equal(json.StandardOutPath, `${runtimeDir}/.backups/reindex.log`);
 });

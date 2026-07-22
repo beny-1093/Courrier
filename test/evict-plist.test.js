@@ -41,18 +41,42 @@ test('plist sets a PATH so launchd can find node at night', () => {
   assert.match(body, /<key>PATH<\/key>/);
 });
 
-test('enable --render produces a valid plist whose DECODED path is the real repo (handles & in the path)', () => {
+test('enable --render points the job at the TCC-safe runtime dir, NOT the repo in ~/Documents', () => {
+  // launchd agents cannot read ~/Documents (TCC): running the repo copy fails
+  // with "Operation not permitted". The job must run a synced runtime copy
+  // under ~/Library instead. COURRIER_RUNTIME_DIR overrides for this test.
+  const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'courrier-runtime-'));
   const outFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'courrier-evict-plist-')), 'rendered.plist');
-  execFileSync('bash', [enableScript, '--render', outFile], { encoding: 'utf8' });
+  execFileSync('bash', [enableScript, '--render', outFile], {
+    encoding: 'utf8',
+    env: Object.assign({}, process.env, { COURRIER_RUNTIME_DIR: runtimeDir }),
+  });
   const rendered = fs.readFileSync(outFile, 'utf8');
 
-  assert.doesNotMatch(rendered, /__REPO_DIR__/, 'no repo placeholder should remain');
+  assert.doesNotMatch(rendered, /__RUNTIME_DIR__/, 'no runtime placeholder should remain');
   assert.doesNotMatch(rendered, /__NODE_BIN__/, 'no node-bin placeholder should remain');
 
   const json = JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', outFile], { encoding: 'utf8' }));
-  assert.deepEqual(json.ProgramArguments, ['/bin/bash', `${repo}/scripts/evict.sh`, '--apply']);
+  assert.deepEqual(json.ProgramArguments, ['/bin/bash', `${runtimeDir}/scripts/evict.sh`, '--apply']);
+  assert.ok(!json.ProgramArguments[1].includes('Documents'), 'must not execute from TCC-protected ~/Documents');
   assert.equal(json.RunAtLoad, false);
   assert.ok(json.EnvironmentVariables && typeof json.EnvironmentVariables.PATH === 'string');
   assert.match(json.EnvironmentVariables.PATH, /\/bin/);
-  assert.equal(json.StandardOutPath, `${repo}/.backups/evict.log`);
+  assert.equal(json.StandardOutPath, `${runtimeDir}/.backups/evict.log`);
+});
+
+test('enable --sync-only copies a runnable runtime (scripts, src, node_modules) outside ~/Documents', () => {
+  const runtimeDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'courrier-runtime-')), 'rt');
+  execFileSync('bash', [enableScript, '--sync-only'], {
+    encoding: 'utf8',
+    env: Object.assign({}, process.env, { COURRIER_RUNTIME_DIR: runtimeDir }),
+  });
+  for (const f of ['scripts/evict.sh', 'scripts/evict.js', 'scripts/safe-db.sh', 'scripts/reindex.js',
+                   'scripts/lib/mailspring-safety.sh', 'src/reindex/evict.js', 'src/reindex/reindex.js',
+                   'node_modules/better-sqlite3/package.json']) {
+    assert.ok(fs.existsSync(path.join(runtimeDir, f)), `${f} missing from synced runtime`);
+  }
+  // The synced eviction engine must actually RUN from there (node resolves its deps).
+  const out = execFileSync('node', ['-e', 'const {evict}=require(process.argv[1]+"/src/reindex/evict"); console.log(typeof evict)', runtimeDir], { encoding: 'utf8' });
+  assert.match(out, /function/);
 });
