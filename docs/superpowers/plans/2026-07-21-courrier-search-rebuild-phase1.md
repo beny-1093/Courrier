@@ -1205,13 +1205,15 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
-const plist = path.join(__dirname, '..', 'launchd', 'com.courrier.reindex.plist');
+const repo = path.join(__dirname, '..');
+const plist = path.join(repo, 'launchd', 'com.courrier.reindex.plist');
+const enableScript = path.join(repo, 'scripts', 'enable-reindex.sh');
 
-test('plist exists and is valid, runs safe-db.sh reindex nightly', () => {
+test('plist template exists, lints, and schedules safe-db.sh reindex nightly', () => {
   assert.ok(fs.existsSync(plist), 'plist missing');
-  // plutil -lint validates the plist XML/format.
   const out = execFileSync('plutil', ['-lint', plist], { encoding: 'utf8' });
   assert.match(out, /OK/);
   const body = fs.readFileSync(plist, 'utf8');
@@ -1219,6 +1221,34 @@ test('plist exists and is valid, runs safe-db.sh reindex nightly', () => {
   assert.match(body, /safe-db\.sh/);
   assert.match(body, /reindex/);
   assert.match(body, /StartCalendarInterval/);
+});
+
+test('plist does not run at load (enabling only schedules, never fires a live reindex)', () => {
+  const body = fs.readFileSync(plist, 'utf8');
+  assert.match(body, /<key>RunAtLoad<\/key>\s*<false\/>/);
+});
+
+test('plist sets a PATH so launchd can find node at 03:00', () => {
+  const body = fs.readFileSync(plist, 'utf8');
+  assert.match(body, /<key>EnvironmentVariables<\/key>/);
+  assert.match(body, /<key>PATH<\/key>/);
+});
+
+test('enable --render produces a valid plist whose DECODED path is the real repo (handles & in the path)', () => {
+  // Render is side-effect free — does NOT install/bootstrap. Verifies the plist
+  // parses (the & in my_apps&tools must be XML-escaped) AND that the value launchd
+  // would see is the true repo path.
+  const outFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'courrier-plist-')), 'rendered.plist');
+  execFileSync('bash', [enableScript, '--render', outFile], { encoding: 'utf8' });
+  const rendered = fs.readFileSync(outFile, 'utf8');
+  assert.doesNotMatch(rendered, /__REPO_DIR__/);
+  assert.doesNotMatch(rendered, /__NODE_BIN__/);
+  const json = JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', outFile], { encoding: 'utf8' }));
+  assert.deepEqual(json.ProgramArguments, ['/bin/bash', `${repo}/scripts/safe-db.sh`, 'reindex']);
+  assert.equal(json.RunAtLoad, false);
+  assert.ok(json.EnvironmentVariables && typeof json.EnvironmentVariables.PATH === 'string');
+  assert.match(json.EnvironmentVariables.PATH, /\/bin/);
+  assert.equal(json.StandardOutPath, `${repo}/.backups/reindex.log`);
 });
 ```
 
@@ -1244,6 +1274,13 @@ Create `launchd/com.courrier.reindex.plist` (replace `__REPO_DIR__` with the abs
     <string>__REPO_DIR__/scripts/safe-db.sh</string>
     <string>reindex</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- launchd runs with a minimal PATH; __NODE_BIN__ (filled in at install time)
+         makes `node` resolvable so safe-db.sh's reindex step actually runs. -->
+    <key>PATH</key>
+    <string>__NODE_BIN__:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
   <key>StartCalendarInterval</key>
   <dict>
     <key>Hour</key><integer>3</integer>
@@ -1259,6 +1296,8 @@ Create `launchd/com.courrier.reindex.plist` (replace `__REPO_DIR__` with the abs
 </plist>
 ```
 
+Note: `__REPO_DIR__`/`__NODE_BIN__` are placeholders. `enable-reindex.sh` substitutes them at install time (XML-escaping the repo path, which contains `&`).
+
 - [ ] **Step 4: Run to verify it passes**
 
 Run: `node --test test/reindex-plist.test.js`
@@ -1271,12 +1310,48 @@ Create `scripts/enable-reindex.sh`:
 ```bash
 #!/usr/bin/env bash
 # Install + load the nightly reindex launchd job for the current user.
+# Usage:
+#   ./scripts/enable-reindex.sh              install + bootstrap the job
+#   ./scripts/enable-reindex.sh --render F   only render the plist to file F (no install)
 set -euo pipefail
+
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 LABEL="com.courrier.reindex"
-DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
+TEMPLATE="$REPO_DIR/launchd/$LABEL.plist"
+
+NODE="$(command -v node || true)"
+[ -n "$NODE" ] || { echo "node not found on PATH — install Node / run 'npm install' first." >&2; exit 1; }
+NODE_BIN="$(dirname "$NODE")"
+
+# Render the template with a LITERAL string replace via node (already a dependency).
+# Both sed and bash 5.2 parameter expansion treat '&' in the replacement as the
+# matched text, which would corrupt this repo's path (my_apps&tools). node's
+# split().join() has no such special-character behavior. The plist is XML, so the
+# path (containing &) is also XML-escaped.
+render() {
+  node -e '
+    const fs = require("fs");
+    const [tpl, repo, nodebin] = process.argv.slice(1);
+    const xml = (x) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    let s = fs.readFileSync(tpl, "utf8");
+    s = s.split("__REPO_DIR__").join(xml(repo));
+    s = s.split("__NODE_BIN__").join(xml(nodebin));
+    process.stdout.write(s);
+  ' "$TEMPLATE" "$REPO_DIR" "$NODE_BIN"
+}
+
+if [ "${1:-}" = "--render" ]; then
+  [ -n "${2:-}" ] || { echo "usage: $0 --render <outfile>" >&2; exit 2; }
+  render > "$2"
+  echo "Rendered -> $2"
+  exit 0
+fi
+
+mkdir -p "$REPO_DIR/.backups"           # so launchd can open the log files
 mkdir -p "$HOME/Library/LaunchAgents"
-sed "s#__REPO_DIR__#$REPO_DIR#g" "$REPO_DIR/launchd/$LABEL.plist" > "$DEST"
+DEST="$HOME/Library/LaunchAgents/$LABEL.plist"
+render > "$DEST"
+
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$DEST"
 echo "Loaded $LABEL (nightly 03:00). Logs: $REPO_DIR/.backups/reindex.log"

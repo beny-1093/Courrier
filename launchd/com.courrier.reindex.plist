@@ -10,6 +10,13 @@
     <string>__REPO_DIR__/scripts/safe-db.sh</string>
     <string>reindex</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- launchd runs with a minimal PATH; __NODE_BIN__ (filled in at install time)
+         makes `node` resolvable so safe-db.sh's reindex step actually runs. -->
+    <key>PATH</key>
+    <string>__NODE_BIN__:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
   <key>StartCalendarInterval</key>
   <dict>
     <key>Hour</key><integer>3</integer>
