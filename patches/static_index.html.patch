@@ -1,0 +1,11 @@
+--- a/static/index.html	2026-07-26 14:35:04
++++ b/static/index.html	2026-07-26 14:35:04
+@@ -1,7 +1,7 @@
+ <!DOCTYPE html>
+ <html style="background: #fff">
+ <head>
+-  <title>Mailspring</title>
++  <title>Courrier</title>
+ 
+   <meta http-equiv="Content-Security-Policy" content="default-src * mailspring:; script-src 'self' chrome-extension://react-developer-tools; style-src * 'unsafe-inline' mailspring:; img-src * data: mailspring: file:; object-src none; media-src mailspring:; manifest-src none;">
+ 

@@ -30,6 +30,18 @@ for p in "$REPO_DIR"/patches/*.patch; do
 done
 cd ..
 
+# Branding: inject the Storage prefs-tab icons into the asar tree so RetinaImg
+# resolves them. (The two branding TEXT patches — intl + index.html — are already
+# applied by the loop above.) The app-icon swap happens during bundle assembly
+# below. We do NOT touch Info.plist — it is sealed by the ad-hoc signature and
+# any edit makes macOS refuse to launch (see scripts/apply-branding.sh).
+if [ -f "$REPO_DIR/assets/build/icon-preferences-storage@2x.png" ]; then
+  echo "==> Injecting Storage tab icons"
+  mkdir -p src/static/images/preferences/tabs
+  cp "$REPO_DIR/assets/build/icon-preferences-storage@1x.png" src/static/images/preferences/tabs/
+  cp "$REPO_DIR/assets/build/icon-preferences-storage@2x.png" src/static/images/preferences/tabs/
+fi
+
 echo "==> Repacking app.asar"
 node "$REPO_DIR/scripts/pack-asar.js" src build
 
@@ -40,6 +52,14 @@ rm -rf "$PATCHED/Contents/Resources/app.asar" "$PATCHED/Contents/Resources/app.a
 cp build/app.asar "$PATCHED/Contents/Resources/app.asar"
 cp -R build/app.asar.unpacked "$PATCHED/Contents/Resources/app.asar.unpacked"
 chmod +x "$PATCHED/Contents/Resources/app.asar.unpacked/mailsync"
+
+# Swap the app icon for the Courrier logo (Resources are tolerated by the ad-hoc
+# signature; Info.plist is NOT touched, so CFBundleIconFile stays electron.icns).
+if [ -f "$REPO_DIR/assets/build/courrier.icns" ]; then
+  echo "==> Applying Courrier app icon"
+  ICON_FILE=$(defaults read "$PATCHED/Contents/Info.plist" CFBundleIconFile 2>/dev/null || echo electron.icns)
+  cp "$REPO_DIR/assets/build/courrier.icns" "$PATCHED/Contents/Resources/${ICON_FILE%.icns}.icns"
+fi
 
 echo "==> Installing to /Applications (will quit running Mailspring)"
 pkill -x Mailspring 2>/dev/null || true

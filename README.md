@@ -15,8 +15,44 @@ No source build required. Each upgrade uses the official prebuilt binary.
 | `patches/src_flux_stores_identity-store.js.patch` | `hasProFeatures()` returns `true` |
 | `patches/src_flux_stores_feature-usage-store.js.patch` | Removes per-feature usage quota gating |
 | `patches/internal_packages_notifications_lib_items_please-subscribe-notif.js.patch` | Suppresses subscription nag banner |
+| `patches/src_intl.js.patch` | Rebrands "Mailspring" → "Courrier" in all localized UI strings |
+| `patches/static_index.html.patch` | Window/document title → "Courrier" |
 
 Last verified against: **Mailspring 1.20.1**
+
+## Courrier branding
+
+Courrier is the rebranded/customized build. Branding is **content-only** (asar +
+app icon) — we never edit `Info.plist`, because the bundle is ad-hoc signed and
+its signature seals `Info.plist`: any edit yields *"invalid Info.plist"* and
+macOS refuses to launch. Re-signing to reseal would break `mailsync`, so:
+
+- **In-window text + document title** → "Courrier" (the two branding patches).
+- **Dock/Finder app icon** → the Courrier logo (`assets/courrier-logo.png` → `.icns`).
+- **Storage preferences tab icon** → `assets/storage-icon.png` (injected into the asar).
+- **macOS menu-bar app name stays "Mailspring"** — unavoidable without re-signing.
+
+```bash
+./scripts/build-icons.sh          # assets/*.png  ->  assets/build/{courrier.icns, icon-preferences-storage@{1,2}x.png}
+./scripts/apply-branding.sh       # brand the INSTALLED /Applications/Mailspring.app in place (no re-download)
+```
+
+`apply-branding.sh` is idempotent and backs nothing up itself — take a bundle
+backup first (or rely on `upgrade.sh`, which brands automatically during a fresh
+install). `build-icons.sh` outputs are committed, so other devices brand without
+the source art.
+
+## Switching between Courrier and plain Mailspring
+
+Only one `/Applications/Mailspring.app` can run (`mailsync` refuses to run from a
+copy), so this is a **switch**, not two side-by-side apps:
+
+```bash
+./scripts/rollback.sh --list                       # see backups + current state
+./scripts/rollback.sh --backup Mailspring.app-<ver>-prebrand-<ts>.tar.gz   # back to plain Mailspring icon+name
+./scripts/rollback.sh --vanilla                    # fresh unpatched upstream (Pro gated, mail works)
+./scripts/apply-branding.sh                        # re-apply Courrier branding when you want it back
+```
 
 ## Upgrading to a new Mailspring version
 

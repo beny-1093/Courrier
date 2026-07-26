@@ -1,0 +1,20 @@
+--- a/src/intl.js	2026-07-26 14:35:04
++++ b/src/intl.js	2026-07-26 14:35:04
+@@ -199,7 +199,7 @@
+ }
+ function localized(en, ...subs) {
+     let i = 0;
+-    let translated = localizations[en] || en;
++    let translated = (localizations[en] || en).replace(/Mailspring/g, 'Courrier');
+     if (subs.length) {
+         if (translated.includes('%1$@')) {
+             subs.forEach((sub, idx) => {
+@@ -213,7 +213,7 @@
+     return translated;
+ }
+ function localizedReactFragment(en, ...subs) {
+-    let translated = localizations[en] || en;
++    let translated = (localizations[en] || en).replace(/Mailspring/g, 'Courrier');
+     if (!subs.length) {
+         return translated;
+     }
