@@ -4,33 +4,53 @@
 #     (patches/src_intl.js.patch + patches/static_index.html.patch)
 #   - inject the Storage prefs-tab icons into the asar
 #   - swap the app icon (electron.icns) for the Courrier logo
-#   - set CFBundleName to Courrier
-# Idempotent: a second run detects branding is present and exits early.
+#
+# Idempotent via a FINGERPRINT of the branding inputs (both patch files + all built
+# icons), stored at Contents/Resources/.courrier-branding. A rerun is a no-op only
+# when nothing changed; re-export the artwork and the rerun reinstalls it. (Keying
+# the guard on "is the title already Courrier?" would silently keep a stale icon.)
 #
 # NOTE: does NOT re-sign the bundle — re-signing breaks mailsync (see project
-# memory). The macOS bold menu-bar app name stays "Mailspring" (unavoidable
-# without a re-signed bundle); everything inside the window becomes Courrier.
+# memory) — and never edits Info.plist, which the ad-hoc signature SEALS: any edit
+# yields "invalid Info.plist" and macOS refuses to launch. Consequence: the macOS
+# menu-bar application name stays "Mailspring". Everything inside the window, the
+# Dock/Finder icon, and the Storage tab icon become Courrier.
 #
-# Usage: ./scripts/apply-branding.sh [/path/to/Mailspring.app]   (default: /Applications/Mailspring.app)
+# Usage: ./scripts/apply-branding.sh [/path/to/Mailspring.app] [--force]
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP="${1:-/Applications/Mailspring.app}"
+APP="/Applications/Mailspring.app"
+FORCE=0
+for a in "$@"; do
+  case "$a" in
+    --force) FORCE=1 ;;
+    -*) echo "unknown option: $a" >&2; exit 2 ;;
+    *) APP="$a" ;;
+  esac
+done
+
 RES="$APP/Contents/Resources"
 ASAR="$RES/app.asar"
-BUILD="$REPO_DIR/assets/build"
+# Overridable so a caller can brand from an alternate icon set (and so tests never
+# have to mutate the repo's shared assets/build, which would race parallel tests).
+BUILD="${COURRIER_BUILD_DIR:-$REPO_DIR/assets/build}"
+STAMP="$RES/.courrier-branding"
 
 [ -f "$ASAR" ] || { echo "no app.asar at $ASAR" >&2; exit 1; }
 [ -f "$BUILD/courrier.icns" ] || { echo "run scripts/build-icons.sh first (missing $BUILD/courrier.icns)" >&2; exit 1; }
 
-# ---- idempotency: already branded? ----
-ALREADY=$(cd "$REPO_DIR" && node -e "
-  const a=require('@electron/asar');
-  try { process.stdout.write(a.extractFile('$ASAR','static/index.html').toString().includes('<title>Courrier</title>') ? 'yes':'no'); }
-  catch(e){ process.stdout.write('no'); }
-" 2>/dev/null || echo no)
-if [ "$ALREADY" = "yes" ]; then
-  echo "already branded — nothing to do."
+# Fingerprint every input that affects the installed result.
+FINGERPRINT="$(cat \
+  "$REPO_DIR/patches/src_intl.js.patch" \
+  "$REPO_DIR/patches/static_index.html.patch" \
+  "$BUILD/courrier.icns" \
+  "$BUILD/icon-preferences-storage@1x.png" \
+  "$BUILD/icon-preferences-storage@2x.png" \
+  2>/dev/null | shasum -a 256 | awk '{print $1}')"
+
+if [ "$FORCE" -ne 1 ] && [ -f "$STAMP" ] && [ "$(cat "$STAMP" 2>/dev/null)" = "$FINGERPRINT" ]; then
+  echo "already branded and up to date — nothing to do. (--force to reapply)"
   exit 0
 fi
 
@@ -38,13 +58,20 @@ echo "==> Branding $APP"
 [ "${COURRIER_SKIP_QUIT:-}" = "1" ] || { pkill -x Mailspring 2>/dev/null || true; pkill -x mailsync 2>/dev/null || true; sleep 1; }
 
 WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
 SRC="$WORK/src"
 echo "==> Extracting app.asar"
 npx --yes @electron/asar extract "$ASAR" "$SRC"
 
-echo "==> Applying branding text patches"
-( cd "$SRC" && patch -p1 < "$REPO_DIR/patches/src_intl.js.patch" )
-( cd "$SRC" && patch -p1 < "$REPO_DIR/patches/static_index.html.patch" )
+# Text patches are applied only if not already present, so a rerun after an
+# artwork-only change cannot double-patch (patch would fail on an applied hunk).
+if grep -q "<title>Courrier</title>" "$SRC/static/index.html" 2>/dev/null; then
+  echo "==> Text branding already present — leaving as is"
+else
+  echo "==> Applying branding text patches"
+  ( cd "$SRC" && patch -p1 < "$REPO_DIR/patches/src_intl.js.patch" )
+  ( cd "$SRC" && patch -p1 < "$REPO_DIR/patches/static_index.html.patch" )
+fi
 
 echo "==> Injecting Storage tab icons"
 mkdir -p "$SRC/static/images/preferences/tabs"
@@ -65,17 +92,9 @@ fi
 
 echo "==> Swapping app icon"
 ICON_FILE=$(defaults read "$APP/Contents/Info.plist" CFBundleIconFile 2>/dev/null || echo electron.icns)
-ICON_FILE="${ICON_FILE%.icns}.icns"
-cp "$BUILD/courrier.icns" "$RES/$ICON_FILE"
+cp "$BUILD/courrier.icns" "$RES/${ICON_FILE%.icns}.icns"
 
-# NB: we deliberately do NOT edit Info.plist (e.g. CFBundleName). The bundle is
-# ad-hoc signed and its signature SEALS Info.plist — any edit yields "invalid
-# Info.plist (plist or signature have been modified)" and macOS refuses to
-# launch it. Modified Resources (app.asar, electron.icns) are tolerated by the
-# ad-hoc signature at launch, but Info.plist is not. Re-signing to reseal would
-# break mailsync (see project memory), so the macOS menu-bar/app name stays
-# "Mailspring"; the rebrand lives inside the window (title + all localized text)
-# and in the Dock/Finder icon.
+printf '%s' "$FINGERPRINT" > "$STAMP"
 
 # Refresh the icon so Finder/Dock pick up the new .icns (bundle mtime + icon services).
 if [ "${COURRIER_SKIP_ICON_CACHE:-}" != "1" ]; then

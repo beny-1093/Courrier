@@ -4,3 +4,4 @@ node_modules/
 *.zip
 *.app/
 .DS_Store
+.iconbin/
