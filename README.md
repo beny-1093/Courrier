@@ -50,6 +50,9 @@ copy), so this is a **switch**, not two side-by-side apps:
 ```bash
 ./scripts/rollback.sh --list                       # see backups + current state
 ./scripts/rollback.sh --backup Mailspring.app-<ver>-prebrand-<ts>.tar.gz   # back to plain Mailspring icon+name
+# That prebrand tarball is the only local un-branding restore point. upgrade.sh
+# prunes to the 3 newest backups, but only among the Mailspring.app-<ver>-<ts>
+# names it writes itself, so this file is never deleted automatically.
 ./scripts/rollback.sh --vanilla                    # fresh unpatched upstream (Pro gated, mail works)
 ./scripts/apply-branding.sh                        # re-apply Courrier branding when you want it back
 ```
