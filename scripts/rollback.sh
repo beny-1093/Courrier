@@ -19,7 +19,12 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-BACKUP_DIR="$REPO/.backups"
+# Same variable upgrade.sh reads, so the two always agree on where app backups
+# live. Distinct from COURRIER_BACKUP_DIR, which points the nightly DB jobs at
+# the runtime mirror.
+BACKUP_DIR="${COURRIER_APP_BACKUP_DIR:-$REPO/.backups}"
+# shellcheck source=lib/app-backups.sh
+source "$REPO/scripts/lib/app-backups.sh"
 
 cmd_list() {
   echo "==> Current install:"
@@ -43,9 +48,15 @@ cmd_list() {
   fi
   echo
   echo "==> Available backups (most recent first):"
-  if [ -d "$BACKUP_DIR" ] && compgen -G "$BACKUP_DIR/Mailspring.app-*.tar.gz" > /dev/null; then
-    ls -lt "$BACKUP_DIR"/Mailspring.app-*.tar.gz | awk '{printf "    %s  (%s %s %s)\n", $NF, $6, $7, $8}'
-  else
+  local found=0 f tag
+  while IFS= read -r -d '' f; do
+    found=1
+    # Flag the ones upgrade.sh will never prune, so that in an emergency it is
+    # obvious which file is the un-branding restore point.
+    if is_prunable_app_backup "$f"; then tag=""; else tag="  [kept — never pruned]"; fi
+    echo "    $f  ($(ls -lh "$f" | awk '{print $5}'))$tag"
+  done < <(list_app_backups_newest_first)
+  if [ "$found" -eq 0 ]; then
     echo "    (none — next upgrade.sh run will create one)"
   fi
   echo
@@ -68,6 +79,10 @@ cmd_restore_backup() {
   fi
   echo "==> Restoring from: $(basename "$target")"
   echo "    size: $(ls -lh "$target" | awk '{print $5}')"
+  if [ "${COURRIER_ROLLBACK_DRY_RUN:-}" = "1" ]; then
+    echo "DRY RUN: would restore $target to /Applications/Mailspring.app"
+    return 0
+  fi
   pkill -x Mailspring 2>/dev/null || true
   pkill -x mailsync 2>/dev/null || true
   sleep 1
@@ -78,8 +93,10 @@ cmd_restore_backup() {
 }
 
 cmd_restore_latest() {
-  local latest
-  latest=$(ls -1t "$BACKUP_DIR"/Mailspring.app-*.tar.gz 2>/dev/null | head -1)
+  local latest=""
+  # First record only; stays empty when there are no backups, which is what the
+  # guard below is for.
+  while IFS= read -r -d '' latest; do break; done < <(list_app_backups_newest_first)
   if [ -z "$latest" ]; then
     echo "ERROR: no backups exist in $BACKUP_DIR" >&2
     echo "       Either run an upgrade first (which creates a backup), or use --vanilla:" >&2

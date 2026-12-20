@@ -7,6 +7,12 @@ set -euo pipefail
 VERSION="${1:?Usage: $0 <version>  (e.g. 1.20.2)}"
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$REPO_DIR/.work-$VERSION"
+# Same variable rollback.sh reads, so the two always agree on where app
+# backups live. Distinct from COURRIER_BACKUP_DIR, which points the nightly
+# DB jobs at the runtime mirror.
+BACKUP_DIR="${COURRIER_APP_BACKUP_DIR:-$REPO_DIR/.backups}"
+# shellcheck source=lib/app-backups.sh
+source "$REPO_DIR/scripts/lib/app-backups.sh"
 ZIP_URL="https://github.com/Foundry376/Mailspring/releases/download/$VERSION/Mailspring-AppleSilicon.zip"
 
 echo "==> Workdir: $WORK"
@@ -69,7 +75,6 @@ sleep 1
 # Backup the currently-installed bundle BEFORE overwriting (rescue target for rollback.sh).
 # Only meaningful if the existing install was patched — if it's vanilla, this preserves
 # vanilla, which is still a valid "I need to send mail NOW" rollback target.
-BACKUP_DIR="$REPO_DIR/.backups"
 if [ -d /Applications/Mailspring.app ]; then
   mkdir -p "$BACKUP_DIR"
   OLD_VER=$(cd "$REPO_DIR" && node -e "
@@ -81,8 +86,9 @@ if [ -d /Applications/Mailspring.app ]; then
   BACKUP_FILE="$BACKUP_DIR/Mailspring.app-${OLD_VER}-${TS}.tar.gz"
   echo "==> Backing up current install → $(basename "$BACKUP_FILE")"
   tar -czf "$BACKUP_FILE" -C /Applications Mailspring.app
-  # Keep only the most recent 3 backups
-  ls -1t "$BACKUP_DIR"/Mailspring.app-*.tar.gz 2>/dev/null | tail -n +4 | xargs -r rm -f
+  # Keep only the most recent 3 backups this script wrote. Never touches
+  # the prebrand or pre-vanilla restore points (see lib/app-backups.sh).
+  prune_app_backups
 fi
 
 rm -rf /Applications/Mailspring.app

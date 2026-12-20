@@ -82,13 +82,19 @@ exit 2
 # until you manually fix patches for the new one.
 # Best for: stability > having the latest features.
 #
-# BACKUP_DIR="$REPO/.backups"
-# LATEST_BACKUP=$(ls -1t "$BACKUP_DIR"/Mailspring.app-*.tar 2>/dev/null | head -1)
+# BACKUP_DIR="${COURRIER_APP_BACKUP_DIR:-$REPO/.backups}"
+# source "$REPO/scripts/lib/app-backups.sh"
+# LATEST_BACKUP=""
+# while IFS= read -r -d '' LATEST_BACKUP; do break; done < <(list_app_backups_newest_first)
+# # NB: that is the newest backup of ANY kind. If the prebrand or a pre-vanilla
+# # snapshot is newest, this policy would "roll back" to an unbranded or vanilla
+# # bundle. Filter with is_prunable_app_backup (the upgrade.sh-written ones) if
+# # this policy is ever switched on.
 # if [ -n "$LATEST_BACKUP" ]; then
 #   log "POLICY=rollback — restoring $LATEST_BACKUP"
 #   pkill -x Mailspring 2>/dev/null; pkill -x mailsync 2>/dev/null; sleep 1
 #   rm -rf /Applications/Mailspring.app
-#   tar -xf "$LATEST_BACKUP" -C /Applications/
+#   tar -xzf "$LATEST_BACKUP" -C /Applications/
 #   osascript -e "display notification \"Rolled back to last patched version. Investigate $CUR_VERSION patch failure.\" with title \"mailspring-customizations\"" 2>/dev/null || true
 #   exit 3
 # else
