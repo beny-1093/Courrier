@@ -73,17 +73,44 @@ backup() {
     echo "backup failed: $dest was not created" >&2
     return 1
   fi
-  # Keep the 3 most recent backups. '|| true' so a zero-match glob under
-  # 'set -o pipefail' can't kill the script.
-  ls -1t "$BACKUP_DIR/${DB_BASE}-"*.tar.gz 2>/dev/null | tail -n +4 | xargs -r rm -f || true
+  prune_backups
   echo "$dest"
 }
 
+# Snapshots newest-first, NUL-delimited.
+#
+# NUL throughout, never an `ls | xargs` pipeline: BACKUP_DIR is
+# "$HOME/Library/Application Support/Courrier/.backups" in the runtime mirror
+# that launchd executes, and whitespace splitting there handed `rm` the two
+# halves of every path. It failed silently for ~5 months (295 snapshots, 63 GB)
+# because nothing checks rm's status. Keep every consumer NUL-delimited.
+#
+# Ordered by the timestamp in the filename (reverse-lexical over a fixed
+# `<db>-YYYYmmdd-HHMMSS.tar.gz` shape), not by mtime: the name records when the
+# snapshot was taken and survives copying, while mtime does not. prune_backups
+# and restore_latest must agree on which snapshot is newest, so both read this.
+list_backups_newest_first() {
+  find "$BACKUP_DIR" -maxdepth 1 -type f -name "${DB_BASE}-*.tar.gz" -print0 2>/dev/null \
+    | sort -zr
+}
+
+# Keep the COURRIER_BACKUP_KEEP (default 3) most recent snapshots.
+prune_backups() {
+  local keep="${COURRIER_BACKUP_KEEP:-3}"
+  local n=0 f
+  while IFS= read -r -d '' f; do
+    n=$((n + 1))
+    if [ "$n" -gt "$keep" ]; then
+      rm -f "$f"
+    fi
+  done < <(list_backups_newest_first)
+}
+
 restore_latest() {
-  local latest
-  # '|| true' so a zero-match glob under pipefail doesn't abort before the guard
-  # below (which is the whole point of a "no backup" message).
-  latest="$(ls -1t "$BACKUP_DIR/${DB_BASE}-"*.tar.gz 2>/dev/null | head -1 || true)"
+  local latest=""
+  # First record only; stays empty when there are no snapshots, which is the
+  # whole point of the "no backup" guard below.
+  while IFS= read -r -d '' latest; do break; done < <(list_backups_newest_first)
   if [ -z "$latest" ]; then
     echo "No backup to restore"
     return 1

@@ -83,3 +83,39 @@ test('a failing reindex restores the backup and exits non-zero', () => {
   assert.match(r.stdout + r.stderr, /Reindex FAILED/);
   assert.match(r.stdout + r.stderr, /Restored/);
 });
+
+// Regression: the prune kept nothing when BACKUP_DIR contained a space. The
+// nightly launchd jobs run from the runtime mirror at
+// "~/Library/Application Support/Courrier", so every path the old
+// `ls -1t ... | xargs rm -f` pipeline emitted was split at "Application
+// Support"; rm got two nonexistent paths, failed, and `|| true` swallowed it.
+// 295 snapshots / 63 GB had accumulated by 2026-12-20.
+function spacedBackupDir() {
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'courrier-bk-')),
+    'Application Support', 'Courrier', '.backups');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+test('backup prunes to the 3 newest even when BACKUP_DIR contains a space', () => {
+  const dbPath = makeFixtureDb();
+  const backupDir = spacedBackupDir();
+  assert.ok(backupDir.includes(' '), 'fixture must exercise the space');
+
+  // Five older snapshots; the run below adds a sixth (dated today).
+  const seeded = ['20200101-000001', '20200102-000002', '20200103-000003',
+    '20200104-000004', '20200105-000005'].map((ts) => `edgehill.db-${ts}.tar.gz`);
+  for (const name of seeded) fs.writeFileSync(path.join(backupDir, name), 'stub');
+
+  const out = execFileSync('bash', [script, 'backup'],
+    { encoding: 'utf8', env: runEnv({ COURRIER_DB: dbPath, COURRIER_BACKUP_DIR: backupDir }) });
+  assert.match(out, /Backed up/);
+
+  const left = fs.readdirSync(backupDir).filter((f) => f.startsWith('edgehill.db-')).sort();
+  assert.deepEqual(left.length, 3, `expected 3 snapshots, found ${left.length}: ${left.join(', ')}`);
+  // Newest-first by the timestamp in the name: today's run plus the two newest seeds.
+  const fresh = left.filter((f) => !seeded.includes(f));
+  assert.equal(fresh.length, 1, 'the snapshot just taken must survive');
+  assert.deepEqual(left.filter((f) => seeded.includes(f)),
+    ['edgehill.db-20200104-000004.tar.gz', 'edgehill.db-20200105-000005.tar.gz']);
+});
